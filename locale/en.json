@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Anti-distortion library",
+    "description": "Query and enable are separate tabs. The enable tab shows only Harness-desktop-visible workspaces and sessions, hiding archived and subagent sessions. Three global option masters, three per-workspace option switches, and three independent switches per session."
+  }
+}
