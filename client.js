@@ -12,8 +12,8 @@ window.__ModuleLoader__.load({
     const API = '/api/anti-distortion';
     const PAGE = 30;
     const PRAISE_PAGE = 40;
-    const PLUGIN_VERSION = '1.5.1';
-    const RELEASE_URL = 'https://pan.baidu.com/s/13knAVgZQWnLDCQ-mH9JrHw?pwd=0721';
+    const PLUGIN_VERSION = '1.5.4';
+    const RELEASE_URL = 'https://github.com/nerveXiXi/deepseek-';
 
     // [render-opt] 轮询和切页时，接口返回的对象每次都是新引用，React 无法判断内容有没有变，
     // 于是无条件整页重渲染——表现就是「点开任何一页都顿一下」。这个比较让内容没变时保留旧引用，
@@ -765,7 +765,10 @@ function ToggleSquare(props) {
           for (const [id, value] of Object.entries(prev)) if (locks[id]) kept[id] = value;
           return kept;
         });
-        await persistSwitches('all', '', next);
+        // [no-future] 走 sessionsOnly：只改现有会话，不写 global，
+        // 否则「全开所有」会让此后每个新会话都默认开着。
+        // 必须把完整会话列表带上——没改过的会话不在后端 sessions 里。
+        await persistSwitches('sessionsOnly', '', next, { sessionIds: allSessions().map((s) => s.id) });
       }
 
       async function toggleLock(id) {
@@ -990,14 +993,16 @@ function ToggleSquare(props) {
             );
           }),
           !filteredWorkspaces.length ? h('div', { className: 'adl-empty' }, sessionFilter ? '没有匹配的工作区或会话，换个关键词试试' : '还没有可见会话') : null,
-          // [all-off] 全关是合法状态，但很多人不知道「词库在、判定在、注入量为零」，
-          // 以为插件坏了。这里明确说清楚，并给一个一键开启入口。
+          // [all-off] 全关是**默认且期望**的状态：这个插件本来就只有少数会话要用。
+          // 以前这里写「以为插件坏了」还配一个「全部开启」按钮，等于在劝人把所有会话都打开，
+          // 而一点它就写 global，此后新建的每个会话都默认全开——用户还得逐个去关。
+          // 现在只说清楚状态和正确用法，不再推一键全开。
           (!globalSwitches.stance && !globalSwitches.library && !globalSwitches.praise) ? h('div', { className: 'adl-note warn' },
-            h('span', null, '三个开关当前全关：不会向任何会话注入内容（词库和判定都还在，但处于空转状态）。'),
-            h('button', { className: 'adl-btn', disabled: switchBusy, onClick: () => setAll(true) }, '全部开启'),
+            h('span', null, '三个开关全关（默认状态）：不向任何会话注入。需要哪个会话，就在下面那一行单独点亮；新会话永远默认关闭。'),
           ) : null,
           h('div', { className: 'adl-switches' },
-            h('button', { className: 'adl-btn', disabled: switchBusy, onClick: () => setAll(true) }, '全开所有'),
+            // [no-future] 只开现有会话，不改 global，新建会话仍默认关。
+            h('button', { className: 'adl-btn', disabled: switchBusy, title: '只影响当前已有会话，不会让以后的新会话默认开启', onClick: () => setAll(true) }, '全部开启（仅现有会话）'),
             h('button', { className: 'adl-btn', disabled: switchBusy, onClick: () => setAll(false) }, '全部取消'),
             switchMsg ? h('span', { className: 'adl-switch-msg' }, switchMsg) : null,
           ),
@@ -1187,7 +1192,7 @@ function ToggleSquare(props) {
             h('div', { className: 'adl-about-row' }, h('span', { className: 'adl-about-label' }, '立场来源'), h('span', { className: 'adl-about-value' }, envInfo.stanceSource)),
           ) : null,
           h('div', { className: 'adl-about-row' }, h('span', { className: 'adl-about-label' }, '版本'), h('span', { className: 'adl-about-value' }, (envInfo && envInfo.version) || PLUGIN_VERSION)),
-          h('div', { className: 'adl-about-row' }, h('span', { className: 'adl-about-label' }, '作者'), h('span', { className: 'adl-about-value' }, 'bilibili：神经锡锡')),
+          h('div', { className: 'adl-about-row' }, h('span', { className: 'adl-about-label' }, '作者'), h('span', { className: 'adl-about-value' }, '社会主义人民')),
           h('div', { className: 'adl-about-row' }, h('span', { className: 'adl-about-label' }, '交流群'), h('span', { className: 'adl-about-value' }, '473929335')),
           h('div', { className: 'adl-about-row' }, h('span', { className: 'adl-about-label' }, '新版本获取链接'), h('a', { href: RELEASE_URL, target: '_blank', rel: 'noreferrer noopener', className: 'adl-about-value' }, RELEASE_URL)),
         ) : null,
