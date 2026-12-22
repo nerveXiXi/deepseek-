@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// 1.5.1 两处优化回归：词义兜底、精简档降级。
+// 词义兜底、闲聊零注入、资料精简档的回归。
+// 1.6.0 起默认立场由 stance-v2 统一完整回应，旧的标签/口径双份输出让路；compact 不再裁立场卡。
 // 只读插件与 data，不改任何状态。node tools/optimize-check.mjs
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -45,7 +46,7 @@ function check(name, ok, detail) {
 // 1. 词义兜底：带词库条目的问句要给出定义 + 口径，不能只剩模式头
 {
   const p = parts('贤惠到底什么意思');
-  check('词义·贤惠有定义', p.library.includes('本义') && p.total >= 400, `${p.total} 字，库 ${p.library.length}，口径 ${p.stance.length}`);
+  check('词义·贤惠有定义', p.library.includes('本义') && p.library.length >= 200 && p.stance.length > 0 && p.total >= 250, `${p.total} 字，库 ${p.library.length}，口径 ${p.stance.length}`);
   check('词义·无重复句号', !p.library.includes('。。'), p.library.includes('。。') ? '出现 。。' : 'ok');
 }
 // 2. 没词条的概念问句不乱注
@@ -60,14 +61,14 @@ function check(name, ok, detail) {
   const p = parts('今天天气不错，晚上吃啥');
   check('闲聊零注入', p.total === 0, `${p.total} 字`);
 }
-// 4. 精简档降级：标签只留模式头
+// 4. 精简档：资料可省，立场不再拆成旧标签/旧口径两份，也不为 compact 丢已选回应卡。
 {
   const p = parts('帮我拆一下这套女拳话术', true);
-  check('精简·标签降级', p.label.length <= 80, `标签 ${p.label.length}`);
+  check('精简·旧标签不重复注入', p.label.length === 0, `旧标签 ${p.label.length}`);
   check('精简·总长 ≤ 800', p.total <= 800, `${p.total} 字`);
   const n = parts('帮我拆一下这套女拳话术', false);
   check('精简·确实比完整档短', p.total < n.total, `${p.total} < ${n.total}`);
-  check('精简·完整档标签不降级', n.label.length > 500, `标签 ${n.label.length}`);
+  check('精简·完整档立场不为compact裁短', n.label.length === 0 && n.stance.length === p.stance.length && n.stance.length > 500, `完整档立场 ${n.stance.length} / 精简档立场 ${p.stance.length}`);
 }
 // 5. 精简档仍保底：严重场景不能空
 {

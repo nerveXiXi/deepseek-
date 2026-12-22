@@ -1,6 +1,6 @@
 {
   "name": "dsh-anti-distortion-library",
-  "version": "1.5.4",
+  "version": "1.6.0",
   "private": true,
   "description": "本地抗曲解库：立场判据 + 词库校准 + 夸赞词。只提供判断依据，不含人格或说话方式设定。",
   "type": "module",
@@ -12,6 +12,8 @@
   },
   "files": [
     "index.js",
+    "stance-atlas.js",
+    "stance-v2.mjs",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -23,8 +25,10 @@
     "data/stance.md",
     "data/stance-vectors.json",
     "data/stances.json",
+    "data/bridge-runtime.json",
     "tools/rebuild-stance-vectors.mjs",
     "tools/self-check.mjs",
+    "tools/stance-v2-self-check.mjs",
     "tools/optimize-check.mjs",
     "tools/stance-token-report.mjs",
     "tools/live-check.mjs",
@@ -32,10 +36,9 @@
     "tools/topic-gate-cases.mjs",
     "tools/topic-gate-holdout.mjs",
     "README.md",
-    "CHANGELOG-1.5.4.txt",
-    "升级日志-1.5.4对比1.5.1.txt",
-    "升级简报-1.5.4.txt",
-    "安装与优化指南-1.5.4.txt"
+    "CHANGELOG-1.6.0.txt",
+    "升级简报-1.6.0.txt",
+    "安装与优化指南-1.6.0.txt"
   ],
   "engines": {
     "node": ">=20"

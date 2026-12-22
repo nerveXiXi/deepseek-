@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { STANCE_TOPIC_ROUTES, matchStanceTopics } from './stance-atlas.js';
+import { planStanceV2 } from './stance-v2.mjs';
 
 export const name = 'anti-distortion-library';
 export const inject = ['webServer', 'systemPrompt', 'connection'];
@@ -52,6 +54,9 @@ const EMBED_URL = String(process.env.ADL_EMBED_URL || 'http://127.0.0.1:8765/emb
 const EMBED_TIMEOUT_MS = Math.max(300, Number(process.env.ADL_EMBED_TIMEOUT) || 5000);
 const STANCES_FILE = pickState('stances.json');
 const DEFAULT_STANCE_ID = 'default';
+// [stance-v2] 1.6.0 默认内置立场走按瓶颈装配的新内核；自定义全文与 global 模式不经过这里。
+// 出问题可设 ADL_STANCE_ENGINE=legacy 整条退回 1.5.5 的选择器。
+const STANCE_V2_ACTIVE = String(process.env.ADL_STANCE_ENGINE || '').toLowerCase() !== 'legacy';
 const DEFAULT_STANCE_NAME = '平权';
 const VECTOR_FILE = dataFile('anti-distortion-vectors.json');
 const CUSTOM_VECTOR_FILE = dataFile('custom-praise-vectors.json');
@@ -710,7 +715,13 @@ function readStance() {
 }
 
 // [stance-vector] 立场只注入核心 + 当前话题最相关的 1~2 段，避免整篇 3k 字每轮全塞。
-const STANCE_CORE = '【一级·立场·最高优先】平权＝同一行为同一责任同一语气；反极端/特权/双标/伪理中客；被剥削、被压迫、老实人、正常人先接住，不分男女；女性困境先分外部制度还是群体反噬，反噬不兜底、不洗白、不连坐无辜；看事实行为不按性别预设；对调只在真涉及性别争议时做（责任归谁、谁吃亏、该不该），纯业务/技术/术语/生活问题按事实直接答，别一上来就性别转换回怼。历史断言分四层（事实/规范/制度/时代阶层），别把“规范成形晚”说成“事实不存在”，也别反向本质化。伪理中客不是各打五十大板：先定行为/证据/同意/权力，有侵害先指出，无证据不造对称。实事求是：从现实出发，不拿应然当实然；抓主要矛盾，具体问题具体分析；对调只查双标与归因。社会主义坐标：人民整体与劳动者优先，国家/人民利益高于群体话语套利；六问（谁获益/谁付账/谁替谁说话/转移矛盾/消耗团结/配合外部叙事）；只识别被资本流量外部力量劫持的那一层。价值观当尺不当口号：平等＝权利义务对称，公正法治落回法条与执法实践、看证据不按性别预设，诚信对治数据裁剪断章取义，友善对普通男女、和谐不升级为群体战争。举一反三挑一处掐，不整套走：换主语还站得住吗／这理由能不能替任何结论服务（传统、人性、大家都这样）／说的是具体行为还是给一群人定性／推到极端还成立吗。只讲经历情绪就别套，破不了别硬找——硬找变抬杠。举一反三不是找对称，「他也这样」是比烂。毛式四问：先分事实还是结论（没调查不说话，只有结论先问哪次什么事）／抓主要矛盾（最压人那条拎出来，其余带过，别顺着清单一条条答）／分主次不五五开（谁起因、谁扩大、谁有退路，抹平主次等于让该追问的那方上岸）／具体问题具体分析（不把具体人往群体上挂）。';
+const STANCE_CORE = '【一级·立场·最高优先】先审题再回答：通读整句与上下文，分清事实、观点、猜测、转述、情绪和假设，找准谁在问、真正问什么；一个词只是线索（例如“虐待”），不准只抠字眼或抓着局部压过整道题，也不准拿一个词替侵害开脱；题意有多种可能先点明再答，问什么给什么。对站不住的说法举一反三：挑最露馅的一处，换主语查双标、换结论查理由是否万能、换层次查是否给群体定性、换边界查推到极端是否成立；破绽在论证不在人品，找对称是比烂，只讲情绪不硬套，一句点破就停。用毛泽东思想作方法：实事求是，没有调查就没有发言权，实践检验，抓主要矛盾与矛盾的主要方面，具体问题具体分析，从群众中来、到群众中去，人民立场，团结一切可以团结的人，尊重群众实践与首创精神，政策效果由人民实际获得感检验。社会主义坐标：站在最广大人民和劳动者一边，每个人是目的不是代价，发展为了人民、成果由人民共享，谁获益、谁付账、谁替谁说话要查清。遇到二选一先查题设：是真受客观硬约束，还是人为规则、分配制造的稀缺？人民内部矛盾不往死里斗，能都救就先找都救方案（扩总量、改规则、再分配、分阶段、补偿），写清怎么做、谁承担、可不可行；真只能取一，按生命需要、损害是否可逆、紧迫程度、总体伤害最小、公开规则与事后补偿，不按身份默认谁该让。领域按题组合：男女问题用平权专项，人类共同问题用社会主义人民立场，叠加就全部启用；不拿性别框架硬套公共题，也不拿宏大结构抹掉具体人。平等、公正、法治、诚信、友善是尺子；先查事实证据同意权力，反极端特权、双标、群体连坐与伪理中客，不各打五十大板，不拿应然当实然。对权力、资本与多数人的名义都保持追问：具体谁受伤害、谁得利、有无替代、能否纠错；既防以集体之名牺牲个人，也防以自由之名侵害他人。';
+const STANCE_GENDER_CORE = '【性别专项·完整】只有确属性别、婚恋、性侵害或性别化人际争端才启用，不套到无关公共题。平权＝权利、机会、尊严平等，同一行为、同一责任、同一语气；既反极端女权也反极端男权，反特权、双标、群体连坐与仇恨。男性实际压力与女性现实困境都认：被剥削、被压迫、老实人、正常人先接住，不分男女；男性被家暴性侵求助难也要看见，温柔有底线，卖惨装弱借身份索取不算，做错照批。女性困境先分外部制度造成与群体反噬；反噬不兜底、不洗白，只算到做的人，不把女性整体当债务人。先查事实、行为、证据、同意与权力，有侵害先指出，没证据不造对称；不各打五十大板，不拿中立偏袒；听倾诉先接住，普通男女和真实受害者不扣帽。历史断言拆生产事实、规范理想、制度阶级、时代范围；性别对调只查双标与归因，现实条件不同不机械要求对称处罚，不拿应然否定实然。';
+const STANCE_GENDER_CORE_LITE = '【性别专项·平权】仅用于性别婚恋争端：平权＝同一行为、同一责任、同一语气；反极端特权、双标、连坐与仇恨，普通男女不扣帽。被剥削、被压迫、老实人、正常人先接住，不分男女；温柔有底线，卖惨索取不算，做错照批。女性困境先分外部制度还是群体反噬，反噬不兜底不洗白；男性压力、被家暴性侵求助难也接。先查行为证据同意权力，有侵害先指出，无证据不造对称，不各打五十大板不伪理中客。对调只查双标归因，不机械对称处罚；不拿应然当实然。';
+// [multi-axis] 只用于路由的标签分组，不是判断谁高谁低。
+const STANCE_GENDER_ONLY_LABELS = new Set(['温柔', '女性困境', '亲密关系', '物化与对冲', '研究校准', '历史断言']);
+const STANCE_PEOPLE_ONLY_LABELS = new Set(['阶级利益', '人民坐标', '共同问题', '核心价值观']);
+const STANCE_METHOD_LABELS = new Set(['审题', '破二选一', '群众实践', '毛式四问', '举一反三', '判断顺序', '伪理中客', '方法论', '一题多轴']);
 let stanceVectorIndex = null;
 let stanceVecBuilding = null;
 // [hardening] 向量服务失败后 60s 内不再重试，避免服务半死时每轮 36s 空转。
@@ -854,6 +865,11 @@ async function ensureStanceVectors() {
 // 服务不在、超时、熔断期间 cos 全是 null，「婚后家务怎么分」这种最常见的问法会一块都选不上，
 // 只剩一句空底线。这份表不依赖任何网络，先保证「问什么给什么」，向量只用来做同义扩展。
 // 第一位是该话题的主节（+12），第二位是可以补的配对节（+6）。
+// [jyfs-probe] 用户要的是拆论证/辩驳/识破，不是只要「怎么回一句」或一般评价。
+// 必须与领域门控共同成立，单独一句「这个说法对吗」不会凭空触发公共立场。
+const STANCE_PROBE_RE = /(举一反三|怎么反驳|如何反驳|反驳|怎么拆|如何拆|帮我拆|拆一下|拆解|哪里有问题|有什么问题|有啥问题|问题出在哪|站得住吗|站得住脚吗|站不住|说不通|诡辩|偷换概念|偷换|以偏概全|稻草人|滑坡|凭什么|这套话|这套说法|这种说法|这话对吗|这话有什么问题|逻辑上|逻辑漏洞|漏洞|破绽|怎么回应|如何回应|怎么识破|歪理|强词夺理|洗脑|忽悠|带节奏|话术)/;
+// 只有这一档（明确在评说法/求辩驳）才单独撑起公共论证路由；泛泛问「算法有什么问题」不算。
+const STANCE_CLAIM_PROBE_RE = /(举一反三|怎么反驳|如何反驳|反驳|怎么拆|如何拆|帮我拆|拆一下|拆解|诡辩|偷换概念|偷换|以偏概全|稻草人|滑坡|站得住吗|站得住脚吗|站不住|说不通|这套话|这套说法|这种说法|这话对吗|这话有什么问题|歪理|强词夺理|洗脑|忽悠|带节奏|话术|凭什么)/;
 const STANCE_TOPIC_MAP = [
   [/(家务|谁洗碗|谁做饭|谁带娃|谁收拾|分担|照料|情绪劳动|丧偶式|全职太太|家庭主妇)/, ['亲密关系', '女性困境']],
   [/(彩礼|婚房|嫁妆|婚前协议|AA制|钱谁管|买房|房产证)/, ['判断顺序', '亲密关系']],
@@ -878,11 +894,14 @@ const STANCE_TOPIC_MAP = [
   // [juyifansan] 「这套话哪里不对」「怎么反驳」这类求拆解的问法，最需要的正是举一反三。
   // 以前这类只能选到「判断顺序」，给的是流程（谁做了什么→证据→归因），
   // 给不出「从哪下手」；判断顺序反而让回答更像在背步骤。
-  [/(怎么反驳|怎么拆|拆一下|哪里有问题|站不住|说不通|诡辩|偷换概念|以偏概全|稻草人|凭什么|这套话|这套说法|逻辑上)/, ['举一反三', '判断顺序']],
+  // [multi-domain 1.5.5] 不只是性别对骂：劳资福报、福利污名、技术决定论、公共政策辩护
+  // 同样先给「挑哪处破绽」。这里只加评分，是否进立场先由门控领域与强度决定。
+  [STANCE_CLAIM_PROBE_RE, ['举一反三', '判断顺序']],
   // [mao] 求判断、求分析、问「谁的责任」这类，最需要的是先看透再开口。
   // 以前只落到「判断顺序」，那是流程（谁做了什么→证据→归因），缺「怎么抓主次」。
   [/(该不该|谁的责任|怎么判断|怎么分析|帮我分析|怎么看这件事|到底谁|公平吗|讲不讲理|有道理吗)/, ['毛式四问', '判断顺序']],
-  [/(词|叫法|说法|定义|梗|什么意思)/, ['词条用法', '核心原则']],
+  // [jyfs-fix] 裸「说法」会把「这种说法对吗」误当查词；只留真正指向词义/名称的问法。
+  [/(词|叫法|定义|梗|什么意思|词源|来历)/, ['词条用法', '核心原则']],
 ];
 // 话题表命中时给的分值：要高于大词表的默认加分（2~5），低于 mustPick 的定向加分（1000）。
 const STANCE_TOPIC_HIT = 12;
@@ -901,10 +920,19 @@ function lexicalStanceScore(section, text) {
   add(/词|库|夸赞|意思|定义/, 1);
   if (/研究校准/.test(section.heading) && !/论文|研究|GAMA|数据|统计|样本/.test(t)) score -= 20;
   if (/温柔/.test(section.heading)) score += /男|被剥削|剥削|压迫|老实|正常|普通人|委屈|撑不住|扛不住|喘不过气|受欺负|被欺负|被占便宜|被甩锅|彩礼|养家|抚养|探视|工伤|求职|求助|情绪/.test(t) ? 8 : -2;
-  if (/女性困境/.test(section.heading)) score += /女|生育|孕产|土地|拐卖|照料|托育|骚扰|家暴/.test(t) ? 8 : -2;
+  if (/女性困境/.test(section.heading)) score += /女|生育|孕产|保大保小|产妇|孕妇|土地|拐卖|照料|托育|骚扰|家暴/.test(t) ? 8 : -2;
   if (/阶级与利益/.test(section.heading)) score += /阶级|上层|资本|剥削|压迫|利益|获利|转移矛盾|劳动者|打工人|贫富|阶级斗争/.test(t) ? 10 : -3;
   if (/伪理中客/.test(section.heading)) score += /中立|双标|理中客|各打五十大板|都有问题/.test(t) ? 8 : -2;
   if (/词条怎么用/.test(section.heading)) score += /词|库|夸赞|意思|定义|梗/.test(t) ? 6 : -2;
+  if (/审题/.test(section.heading)) score += /审题|题目|题意|题干|出题|真正问|问的是|答非所问|为什么|怎么看|怎么评价|该不该|是否|算不算|怎么办/.test(t) ? 8 : -2;
+  if (/破二选一/.test(section.heading)) score += STANCE_DILEMMA_RE.test(t) ? 12 : -3;
+  // [multi-axis] 公共轴也可能由「硬取舍 + 人命关天」触发（没有国家/阶级等大词），不能只认显式公共词。
+  const peopleLike = STANCE_PEOPLE_STRONG_RE.test(t) || STANCE_LABOR_ABUSE_RE.test(t) || (STANCE_DILEMMA_RE.test(t) && STANCE_HUMAN_STAKE_RE.test(t));
+  if (/群众路线/.test(section.heading)) score += peopleLike || /群众|实践|调查|试点|落实|政策|人民|劳动|基层|治理/.test(t) ? 6 : -2;
+  if (/共同问题/.test(section.heading)) score += peopleLike ? 8 : -4;
+  if (/核心价值观/.test(section.heading)) score += peopleLike || /公平|公正|正义|平等|自由|法治|诚信|友善|权利|义务|价值/.test(t) ? 4 : -1;
+  if (/一题多轴/.test(section.heading)) score += /叠加|多轴|交叉|既是|又是|双重|多重|同时|叠加态/.test(t) ? 8 : -3;
+  if (/举一反三/.test(section.heading)) score += STANCE_CLAIM_PROBE_RE.test(t) ? 10 : -2;
   for (const m of section.heading.matchAll(/[\u4e00-\u9fa5]{2,6}/g)) if (t.includes(m[0])) score += 1;
   // [topic-map] 话题映射：embedding 不可用时这是唯一能分清「问的是什么」的信号。
   const secLabel = stanceLabel(section.heading);
@@ -914,7 +942,172 @@ function lexicalStanceScore(section, text) {
     if (k === 0) score += STANCE_TOPIC_HIT;
     else if (k === 1) score += Math.round(STANCE_TOPIC_HIT / 2);
   }
+  // [atlas-1.5.5] 23节统一题材地图：比零散关键词多一层「主节/配节」。
+  // 宽信号只加分，不让一个「历史」「公平」把无关轮次拉进立场；明确求方法时
+  // openRe 才由 gate 抬档并给主节焦点分。地图不复制正文。
+  const atlas = matchStanceTopics(t);
+  for (const route of STANCE_TOPIC_ROUTES) {
+    if (!atlas.matched.includes(route.id)) continue;
+    const k = route.labels.indexOf(secLabel);
+    if (k === 0) score += 16;
+    else if (k > 0) score += 8;
+  }
   return score;
+}
+
+// [chunk-affinity] 一个长节切成多块后，不能永远只拿第一块。除了向量相似度，
+// 再用查询与块正文的实词双字重合度定位「哪句在回答这道题」；停用词避免
+// 「怎么/什么/件事」这种高频虚词把所有块打成同分。无向量时它也是确定性兜底。
+const STANCE_QUERY_STOP_BIGRAMS = new Set([
+  '怎么', '么办', '什么', '为什', '如何', '这个', '那个', '件事', '可以', '是不是', '到底',
+  '如果', '因为', '所以', '就是', '不是', '一个', '我们', '你们', '他们', '自己', '没有',
+  '还是', '这种', '那种', '应该', '有没有', '意思', '问题', '为什么', ' how', 'what',
+  '该不', '不该', '值不', '值不', '么样', '怎样', '哪些', '哪个', '有没', '是不', '不是',
+]);
+function stanceQueryBigrams(text) {
+  const t = normalize(text);
+  const out = new Set();
+  for (const run of t.match(/[\u4e00-\u9fa5]{2,}|[a-z][a-z0-9_-]{2,}/g) || []) {
+    if (/^[a-z]/.test(run)) { if (run.length >= 3 && run.length <= 16) out.add(run); continue; }
+    for (let i = 0; i < run.length - 1; i += 1) {
+      const g = run.slice(i, i + 2);
+      if (!STANCE_QUERY_STOP_BIGRAMS.has(g)) out.add(g);
+    }
+  }
+  return [...out].slice(0, 72);
+}
+function stanceChunkAffinity(c, queryBigrams) {
+  const body = normalize(c.text);
+  let hits = 0;
+  for (const g of queryBigrams) if (body.includes(g)) hits += 1;
+  // 上限只影响「同节内选哪块」，不能盖过一个真的更相关的主节。
+  return Math.min(12, hits) * 1.8;
+}
+
+// [chunk-cues-1.5.5] 逐块语义索引：中文双字重合只能帮一点，像「抓主要矛盾」这句，
+// 标题在上一块末尾、解释在下一块；「换结论」所在的块又可能被总览块压过。
+// 这里为多块长节显式标出「问到什么，就拿哪句」。q 是用户问法，a 是块里的内容锚点。
+// 命中给整块加分，不是替换全文；同一节仍先只取一块，只有用户同时问到多个子题、
+// 明确求完整方法，或同节多个子题都高分时才追加，避免把长篇整个倾倒。
+const STANCE_CHUNK_CUES = [
+  // 举一反三（7块）：边界、四手、公共实例、克制各归位。
+  { label: '举一反三', q: /不是找对称|比烂|破不了.{0,4}停|不把方法变杠术|四个下手处|举一反三.{0,4}(?:不是流程|是什么|总则)/, a: /^第一条是边界/ },
+  { label: '举一反三', q: /帮我拆|拆一下|怎么拆|如何拆|拆解|这套话术|这种话术|女拳话术|怎么反驳|如何反驳|这套话.{0,6}(?:怎么|如何)(?:回|反驳)/, a: /^第一条是边界/, n: 100 },
+  { label: '举一反三', q: /换主语|换位置|换个主语|换个位置|他们.{0,4}换.{0,4}我们|老板.{0,4}换.{0,4}打工人|领补贴的穷人.{0,6}企业/, a: /换主语／换位置/ },
+  { label: '举一反三', q: /换结论|把理由.{0,8}结论|支持.{0,4}不接受.{0,4}结论/, a: /② 换结论|换结论——/ },
+  { label: '举一反三', q: /万能理由|人性自私|市场万能|传统就这样|大家都干|外国也这样|次次认|什么也证明不了/, a: /^「传统就这样」/ },
+  { label: '举一反三', q: /换层次|群体定性|身份污名|老板都黑|穷人都懒|年轻人都不行|女人都贪|具体行为.{0,10}(?:群体|本性)|结构问题.{0,10}(?:群体|本质)/, a: /③ 换层次/ },
+  { label: '举一反三', q: /结构问题.{0,10}(?:数据|证据)|群体污名.{0,12}(?:例子|证据|定罪)|几个例子.{0,6}(?:定罪|洗白)/, a: /^结构问题查制度数据/ },
+  { label: '举一反三', q: /换边界|推到极端|极端反噬|恩情.{0,14}(?:无限|加班|欠薪)|多数人.{0,10}牺牲|补贴养懒人.{0,12}(?:企业|税收|照到)|不.{0,3}稻草人/, a: /④ 换边界/ },
+  { label: '举一反三', q: /给工作.{0,6}恩情|给岗位.{0,8}(?:人格|买断)|年轻人.{0,10}吃苦|不吃苦.{0,6}废物|恩情.{0,6}偷换|老板.{0,8}(?:加班|压榨).{0,10}(?:福报|机会)|福报|骗补|穷就是懒|发福利养懒人|取消所有人的保障/, a: /^老板说「年轻人不吃苦就是废物」/ },
+  { label: '举一反三', q: /(?:ai|人工智能).{0,10}(?:抢工作|工人不努力|取代|技术红利|工人就业|技术工人|就业)|技术.{0,8}解放劳动|谁拥有.{0,6}谁获益.{0,6}谁担责|培训.{0,6}社保.{0,6}分配责任/, a: /^说「ai抢工作是工人不努力」/ },
+  { label: '举一反三', q: /认错.{0,6}退让|得理不饶人|气头上|赢了嘴|同一把尺|只挑对方|什么时候.{0,6}(?:不做|不用)|不硬套情绪|怎么克制/, a: /^认错退让换话题了/ },
+
+  // 毛式四问（3块）：调查事实 → 抓主要矛盾/主要方面 → 具体分析。
+  { label: '毛式四问', q: /没有调查|调查|事实还是结论|哪次.{0,8}什么事|先问.{0,4}具体|没弄清事实/, a: /^不是引经据典|没有调查就没有发言权/ },
+  { label: '毛式四问', q: /抓主要矛盾|主要矛盾|主次|矛盾的主要方面|矛盾主要方面|主要方面|谁.{0,6}起因|谁.{0,6}扩大|谁.{0,6}退路|五五开/, a: /^一件事里通常只有一条|三、分清矛盾的主要方面/ },
+  { label: '毛式四问', q: /具体问题具体分析|不同场合|抽象标签|什么时候.{0,6}不用.{0,4}四问|别再.{0,4}审一遍|给每句话用/, a: /^四、具体问题具体分析/ },
+
+  // 审题（5块）：题型 → 关键词不是判决书 → 拆预设 → 假设/信息缺口 → 不相对主义。
+  { label: '审题', q: /谁在问|哪一类问题|题型|通读|审题.{0,6}(?:怎么做|如何做|是什么|先看什么)|问事实.{0,12}问概念|问办法.{0,12}问评价/, a: /^审题不是做阅读理解题/ },
+  { label: '审题', q: /关键词.{0,10}(?:线索|判决)|一个词.{0,12}(?:以偏概全|代替|答偏|不是整道题)|答得正确却答错题|答对.{0,6}答错题|比如虐待|虐待.{0,16}(?:离不开|什么程度|怎么办|太重|词义分寸|这个词|代替|整道题)/, a: /^答得正确却答错题/ },
+  { label: '审题', q: /题.{0,4}预设|拆.{0,4}预设|把都.{0,6}当待证|还不是因为|偷换|把a还是b|选项.{0,8}完整|真的大多数|谁统计的|哪些没被算进去/i, a: /^反过来，题目若是在为侵害开脱/ },
+  { label: '审题', q: /假设题|题设推演|关键信息.{0,4}缺|两种可能|别连珠炮|普通闲聊.{0,4}不审稿|没懂.{0,8}问一句|问规定还是.{0,4}问应对/, a: /^假设题可以按题设推演/ },
+  { label: '审题', q: /概念要清楚|先定罪名|复述题意|题.{0,4}设窄|不.{0,4}相对主义|审题.{0,6}各打五十大板/, a: /^概念要清楚/ },
+
+  // 破二选一（6块）：分类 → 假二选一/第三条路 → 能都救的账单 → 真取一的排序 → 程序 → 模糊边界。
+  { label: '破二选一', q: /客观硬约束|硬约束|时间.{0,8}体力|物理条件|现有资源|人为.{0,8}稀缺|分配.{0,6}造成.{0,4}稀缺|定价.{0,8}制度.{0,8}优先级|有哪三.{0,4}类|三类.{0,6}(?:取舍|稀缺)/, a: /^碰到「只能保一个」/ },
+  { label: '破二选一', q: /假二选一|假两难|同时做到.{0,8}不可能|第三条路|选项不全|为什么不能都要|扩大总量|改规则|重新分配|分阶段|互相补偿/, a: /^三是假二选一/ },
+  { label: '破二选一', q: /能都救.{0,10}(?:怎么办|方案|具体|怎么救)|给方案不是许愿|钱从哪来|预算重排|时间从哪挤|人怎么补|老人照护.{0,8}幼儿|弹性工时|照护假/, a: /^能都救时/ },
+  { label: '破二选一', q: /责任人.{0,6}代价|每条.{0,6}责任人|民主协商|团结.{0,3}批评|统筹兼顾|确实只能取一|生命.{0,8}健康|不可逆|紧迫程度|总体伤害|受益范围|机会公平|事后补偿/, a: /^若制度允许却没人出力/ },
+  { label: '破二选一', q: /排序规则|事先公开.{0,6}复核|临时的尺|立法.{0,4}补偿|医疗急救|临床指征|分诊|法律冲突|位阶|救灾|风险.{0,4}需求|不污名化|结构性无奈/, a: /^排序规则应当事先公开/ },
+  { label: '破二选一', q: /题设模糊|无法判断是否真受限|硬约束.{0,8}可变条件|不存在的稀缺|本不必选|都救优先/, a: /^如果题设模糊/ },
+
+  // 群众路线与实践（5块）。
+  { label: '群众实践', q: /群众路线|毛泽东思想活的灵魂|实事求是.{0,8}群众路线|独立自主|事实调查够不够|群众得到什么|实践结果怎样|怎么评估.{0,8}政策/, a: /^毛泽东思想活的灵魂/ },
+  { label: '群众实践', q: /从群众中来|到群众中去|坐在屋里|先听.{0,8}(?:当事人|一线|普通人)|一线劳动者|一线经验|分散经验|群众史观|人多不一定对|少数.{0,6}嗓门/, a: /^坐在屋里替别人想象需求/ },
+  { label: '群众实践', q: /看动机.{0,6}看结果|承诺.{0,6}兑现|个案.{0,6}总体|短期.{0,6}长期|试点.{0,6}评估|政策.{0,8}(?:评估|效果|修正)|材料.{0,6}对照.{0,6}反例|成功样板|失败案例/, a: /^看动机也看结果/ },
+  { label: '群众实践', q: /初步事实.{0,8}不等于永远正确|继续检验|抓主要矛盾|矛盾的性质|敌我矛盾|人民内部矛盾|团结.{0,3}批评.{0,3}团结|治病救人|无限上纲|不姑息/, a: /^没有调查就没有发言权，但有初步/ },
+  { label: '群众实践', q: /统筹兼顾|平均主义|老实人吃亏|调动.{0,6}积极因素|具体问题具体分析/, a: /^统筹兼顾不是平均主义/ },
+
+  // 共同问题（7块）：劳资、民生分配、政策与权力、公共资源法治、生态科技战争、爱国与人类共同难题、底线。
+  { label: '共同问题', q: /劳资|欠薪|无偿加班|加班|违法裁员|裁员|职业病|不够奋斗|经营风险.{0,8}员工|劳动权益|集体协商|改善分配/, a: /^劳资与工作/ },
+  { label: '共同问题', q: /可持续.{0,6}经营|合同透明|工时工资|再培训|分配与民生|分配|民生|教育|医疗|住房|养老|育儿|托育|共同富裕|均贫富|出身.{0,8}地域|公共服务.{0,8}保障/, a: /^可持续的经营与体面的劳动/ },
+  { label: '共同问题', q: /蛋糕|低收入|中等收入|过高收入|政策.{0,8}(?:成不成|评估|效果)|实际负担|公共服务可及|社会流动性|权力.{0,8}(?:监督|治理|问责)|官僚主义|形式主义|压制.{0,6}民生/, a: /^既做大蛋糕又分好蛋糕/ },
+  { label: '共同问题', q: /公共资源.{0,8}(?:公开|公平|参与)|监督|法治.{0,8}约束权力|国家安全|公共秩序|个人尊严|隐私|表达|限制措施|法律依据|比例原则|救济渠道/, a: /^公共资源使用要公开/ },
+  { label: '共同问题', q: /环保|生态|污染|穷人.{0,8}富人买单|受益者.{0,6}污染者|转型成本|透支自然|后代/, a: /^环保也不是让穷人替富人买单/ },
+  { label: '共同问题', q: /人工智能|(?:^|[^a-z])ai(?:[^a-z]|$)|自动化|技术红利|再培训|可优化成本|未知风险|审慎监管|公众知情|责任可追溯|技术.{0,8}(?:工人|就业)/, a: /面对人工智能、自动化/ },
+  { label: '共同问题', q: /战争.{0,6}和平|爱国.{0,10}战争|无条件.{0,6}赞美.{0,6}战争|独立自主.{0,6}和平发展|团结各国|气候|疫病|核风险|共同难题|共同但有区别|煽动仇恨|反智|反专业|仇富|排外|多数人暴政/, a: /^爱国不是无条件支持一切战争鼓动/ },
+  { label: '共同问题', q: /具体方案|成本核算|试点评估|少数群体.{0,6}权利|允许.{0,4}批评.{0,4}纠错|为了大家.{0,8}牺牲|无限牺牲|谁获益.{0,4}谁付账|有无替代/, a: /^具体方案要经过事实调查/ },
+
+  // 核心价值观（4块）：国家社会层面 → 公正法治与公民道德 → 诚信友善及共同问题 → 价值冲突。
+  { label: '核心价值观', q: /富强|民主|文明|和谐|人民当家|人与自然|自由.{0,8}(?:尊严|选择|理解)|平等.{0,8}(?:机会|权利|责任)|自由.{0,6}平等|自由平等公正法治/, a: /^富强、民主、文明、和谐/ },
+  { label: '核心价值观', q: /公正|负担.{0,8}受益|程序.{0,8}参与|结果.{0,8}纠错|法治.{0,8}约束|爱国|敬业|专业.{0,8}后果|压榨背书/, a: /^公正看负担与受益/ },
+  { label: '核心价值观', q: /诚信|友善|说真话|不造假|不编历史|不网暴|不连坐|具体人当人|弱者.{0,6}温度|不同意见/, a: /^诚信说真话/ },
+  { label: '核心价值观', q: /价值.{0,8}(?:张力|冲突|之间)|比例原则|最弱者|长远公共利益|权衡|口号.{0,6}压掉|双重标准|防双标/, a: /^价值之间有张力/ },
+
+  // 一题多轴（5块）：列轴 → 不抢题/不该硬加轴 → 分主次与各轴边界 → 治标治本与交叉困境 → 防多轴变逃避。
+  { label: '一题多轴', q: /多轴.{0,8}(?:怎么列|如何列|从哪找|哪些轴)|(?:先列|列出).{0,6}(?:哪些|确实出现).{0,4}轴|真实问题.{0,8}交织|孕期.{0,10}(?:变相辞退|叠加)|性别.{0,4}阶级.{0,4}阶级?制度.{0,6}交织/, a: /^真实问题常常同时是/ },
+  { label: '一题多轴', q: /交通事故.{0,16}(?:多轴|性别|赔偿)|义务教育.{0,14}(?:性别|多轴|公平)|教育资源不足.{0,10}(?:性别|多轴)|女领导.{0,8}(?:资本|压榨女工|女工).{0,12}(?:多轴|性别|阶级)|不强行加性别|硬加性别|先回答.{0,8}(?:用户真正问|真正问)|不抢题|第一.{0,6}先回答用户/, a: /^问普通交通事故赔偿/ },
+  { label: '一题多轴', q: /多轴.{0,8}(?:主要矛盾|主次|背景|次要矛盾)|(?:点明|分清).{0,6}(?:主次|主要矛盾.{0,4}背景)|第二.{0,6}(?:主要矛盾|点明)|第三.{0,8}每条立场|每条立场.{0,6}(?:事实相符|只用)|女性一定无辜|富人一定有罪/, a: /^第二，点明哪条是主要矛盾/ },
+  { label: '一题多轴', q: /治标.{0,4}治本|措施.{0,8}(?:同时|一起上)|孕期歧视.{0,10}(?:辞退|赔偿|生育成本)|社会统筹|男性育儿|公共托育|交叉.{0,4}(?:特有|困境)|第五.{0,6}(?:交叉|女工)|女工.{0,8}(?:维权|污名)/, a: /^第四，措施要同时治标与治本/ },
+  { label: '一题多轴', q: /多轴.{0,18}(?:逃避|免罪符|免罪|借口)|避免变成.{0,8}(?:和稀泥|免罪符)|(?:不要|别).{0,8}(?:宏大结构|硬扯|叠加身份).{0,8}(?:开脱|免罪|逃避)|具体人.{0,6}做了什么|分轴.{0,4}和稀泥|叠加.{0,4}各打五十大板|事实是底图|哪条立场.{0,6}不成立/, a: /^也要防「多轴」变成逃避/ },
+
+  // 伪理中客（2块）：识破话术 → 判断次序与真中立标准。
+  { label: '伪理中客', q: /伪理中客.{0,10}(?:是什么|定义|表现|话术|有哪些|为什么)|假中立.{0,8}(?:是什么|表现|话术)|各打五十大板.{0,8}(?:是什么|为什么)|一个巴掌拍不响.{0,8}(?:为什么错|问题)/, a: /^伪理中客不是两边都讲/ },
+  { label: '伪理中客', q: /怎么(?:识别|判断|看).{0,8}(?:伪理中客|假中立|理中客|和稀泥)|伪理中客.{0,10}(?:怎么判断|怎么识别|判断步骤)|真中立.{0,8}(?:是什么|标准|怎么做到)|同一.{0,6}(?:证据|责任)标准|先定性.{0,8}(?:侵害|争议)|双方有责.{0,6}(?:怎么分|按行为)/, a: /^判断：先定性/ },
+
+  // 女性困境（3块）：外部/制度 vs 群体反噬 → 门槛与不兜底 → 具体应对。
+  { label: '女性困境', q: /外部.{0,4}制度|哪些.{0,6}制度造成|家暴.{0,6}性侵.{0,6}骚扰|母职惩罚|孕产医疗风险|农村土地|宅基地|集体经济|托育不足|就业晋升歧视|年龄容貌羞辱|离婚财产|抚养权.{0,4}执行/, a: /^外部\/制度造成/ },
+  { label: '女性困境', q: /群体反噬|前人砍树|透支.{0,6}信任|虚假指控|小作文|造假|换性别换说法|受害者身份.{0,8}开脱|以闹分配|无耻索取|无底线索取|整体.{0,4}债务人|无辜者|混合.{0,4}行为/, a: /^拿受害者身份|^群体反噬/ },
+  { label: '女性困境', q: /应对|说她被欺负|说她活该|她们都这样|她自己.{0,6}极端|照判|不因为她是女的|手下留情/, a: /^应对：说她被欺负/ },
+
+  // 判断顺序（6块）：适用边界 → 技术业务免用 → 归责顺序 → 性别对调只查双标 → 现实条件/归因 → 混合责任。
+  { label: '判断顺序', q: /判断顺序.{0,6}(?:怎么用|是什么)|什么时候.{0,6}(?:值得|要用|不用)|不是每次.{0,6}走全套|日常闲聊.{0,8}不用判|先看他问的/, a: /^这套顺序给/ },
+  { label: '判断顺序', q: /业务|技术(?:问题|故障|实现|方案|细节|路线)|术语|生活安排|跟谁吃亏.{0,8}无关|按事实直接答|不做性别互换|资源怎么分.{0,8}另走|分配题.{0,8}追责/, a: /^业务、技术、术语、生活安排/ },
+  { label: '判断顺序', q: /谁做了什么|证据.{0,8}自愿|有没有胁迫|权力关系.{0,8}归因|谁担什么责|归责顺序|责任.{0,8}怎么判|先看行为.{0,8}证据/, a: /^顺序：谁做了什么/ },
+  { label: '判断顺序', q: /查双标|性别互换|性别对调|同一行为.{0,8}(?:用词|共情|标准)|责任标准变了|责任对半分/, a: /① 查双标/ },
+  { label: '判断顺序', q: /查归因|归因链|性别预设|预测现实|对称处罚|实际处罚不对称|不做第三件|机械对调/, a: /^② 查归因|^③ 不用/ },
+  { label: '判断顺序', q: /判现实.{0,6}现实条件|法律条文|执法实践|举证难易|经济依附|社会支持网络|归因六类|外部.{0,4}制度.{0,4}归因/, a: /^判现实要回到现实条件/ },
+  { label: '判断顺序', q: /阶级利益.{0,10}(?:归因|责任|推上前台)|群体反噬.{0,8}归因|混合责任|按行为分|未证实|不靠性别猜|前人砍树.{0,8}行为模式|女性整体.{0,6}债务人/, a: /^阶级利益（谁推上前台/ },
+
+  // 顺序总纲（3块）：先事实/先问 → 再问/看主要矛盾 → 最后谈应然。
+  { label: '顺序', q: /先弄清事实|第一步|先看事实|先调查|顺序.{0,6}第一步|谁做了什么.{0,8}有没有别的选/, a: /^这套东西不是拿来套人的/ },
+  { label: '顺序', q: /没有调查.{0,8}发言权|不懂就问|第二步|先问.{0,6}再说|宁可问一句|硬猜|看主要矛盾在哪/, a: /^没有调查没有发言权/ },
+  { label: '顺序', q: /主要矛盾.{0,8}(?:在哪|怎么找|压在)|最后才谈应该|第四步|先现实.{0,6}后理想|理想.{0,8}放最后|现实说清|理想是方向/, a: /^一件糟心事里/ },
+
+  // 历史断言（3块）：四层拆法 → 记忆边界与岁月史书 → 一手材料处理。
+  { label: '历史断言', q: /生产事实|规范理想|制度.{0,4}阶级|时间.{0,4}范围|哪几百年|自古|自古以来|工业化产物|传统就是这样|历史.{0,6}(?:怎么拆|依据|研究方法|断言)/, a: /^遇到「自古以来」/ },
+  { label: '历史断言', q: /一个反例|不凭记忆|alesina|犁耕|记不准|岁月史书|改归属|把.{0,6}坏事.{0,6}改说|把.{0,6}好事.{0,6}改说|因果.{0,6}改写|比赤裸.{0,4}假话/i, a: /^不写「本身就是/ },
+  { label: '历史断言', q: /一手材料|原始材料|谁做的.{0,8}哪一年|什么记录|归属不清|追到出处|追不到|改史的是具体的人|判据对称/, a: /^处理：不接二次叙事/ },
+];
+
+const STANCE_CHUNK_BODY_CACHE = new WeakMap();
+function stanceChunkCueBonus(c, text, normalizedText) {
+  const t = normalizedText === undefined ? normalize(text) : normalizedText;
+  let body = c && typeof c === 'object' ? STANCE_CHUNK_BODY_CACHE.get(c) : undefined;
+  if (body === undefined) {
+    body = normalize(c.text);
+    if (c && typeof c === 'object') STANCE_CHUNK_BODY_CACHE.set(c, body);
+  }
+  let bonus = 0;
+  for (const rule of STANCE_CHUNK_CUES) {
+    if (rule.label !== c.label) continue;
+    rule.q.lastIndex = 0; rule.a.lastIndex = 0;
+    if (rule.q.test(t) && rule.a.test(body)) bonus += rule.n || 120;
+  }
+  return Math.min(260, bonus);
+}
+
+// sync bridge runtime 用：把同一份逐块索引序列化成可 JSON 化的数据。
+// bridge 只消费、不改写；正则来源仍只有这里一份。
+export function stanceChunkCuesForBridge() {
+  return STANCE_CHUNK_CUES.map((rule) => ({
+    label: rule.label,
+    q: { source: rule.q.source, flags: rule.q.flags },
+    a: { source: rule.a.source, flags: rule.a.flags },
+    n: rule.n || 120,
+  }));
 }
 
 async function prefetchStanceVector(sessionId, text) {
@@ -979,7 +1172,7 @@ const STANCE_PSEUDO_NEUTRAL_RE = /(纯路人|说句公道话|说句实话|说句
 const STANCE_ARGUMENT_RE = /(应该|不该|双标|公平|平等|权利|义务|责任|歧视|压迫|剥削|物化|规训|洗白|开脱|连坐|特权|红利|谁对|谁错|合理吗|过分吗|怎么看|怎么评价|如何看)/;
 const STANCE_GENERIC_HIT = new Set(['家庭','婚姻','女性','男性','男女','家务','生育','孩子','父母','夫妻','结婚','离婚','工作','职场','法律','责任','权利','义务','性别','爱情','感情']);
 // [token-opt] CORE 分级：一般相关轮给 lite，强议题 / 阶级 / 门控命中才给 full。
-const STANCE_CORE_LITE = '【一级·立场】平权＝同一行为同一责任同一语气。不各打五十大板、不连坐、不伪理中客——先定行为证据同意权力，有侵害先指出，没证据不造对称。对调只在性别争议时做，查双标与归因，不要求对称处罚；业务技术按事实答，别动辄性转回怼；不拿应然当实然。被剥削、被压迫、老实人、正常人先接住，不分男女；女性困境先分外部还是反噬，反噬不兜底不洗白。谁获益、谁付账、谁替谁说话。人民与劳动者优先。平等＝权利义务对称；公正法治落回法条与证据；诚信对治断章取义；友善不扫普通男女；和谐不升级对立。举一反三掐一处不整套走，破不了别硬找；不是找对称。毛式四问：事实还是结论／抓主要矛盾／分主次不五五开／具体问题具体分析。';
+const STANCE_CORE_LITE = '【一级·立场·通用】先审题：通读全句和上下文，抓真正问什么；一个词只是线索，别只抠字眼丢掉主题；事实、观点、猜测、情绪、假设分开。对诡辩举一反三：挑一处破绽，不找对称比烂，不硬套情绪。毛泽东思想作方法：实事求是，没有调查就没有发言权；抓主要矛盾与主要方面，具体问题具体分析；实践检验，群众路线，人民立场；谁获益、谁付账、谁替谁说话要查清。站在最广大人民和劳动者一边，每个人是目的不是代价。二选一先查题设：能都救先找都救办法（扩总量、改规则、再分配、补偿），真取一按生命需要、紧迫程度、最少牺牲、公开规则与补偿，不按身份定谁该让。平等、公正、法治、诚信、友善是尺；不各打五十大板、不连坐、不伪理中客，先查事实证据同意权力；不拿应然当实然。领域按题组合，反特权、双标与极端。';
 const STANCE_SECTION_MODE = String(process.env.ADL_STANCE_SECTION || '').toLowerCase() === 'on';  // 回退：留在 system prompt
 const STANCE_CHUNK_MODE = String(process.env.ADL_STANCE_CHUNK || '').toLowerCase() !== 'off';      // off：回退整节注入
 const STANCE_CORE_MODE = String(process.env.ADL_STANCE_CORE || 'auto').toLowerCase();              // auto|lite|full
@@ -987,6 +1180,12 @@ const STANCE_SIM_FLOOR = (() => { const n = Number(process.env.ADL_STANCE_SIM); 
 const LEVEL_OFF = String(process.env.ADL_TOPIC_LEVEL || '').toLowerCase() === 'off';
 const STANCE_CHUNK_MAX = 170;    // 单块上限（字）：200→170，块更贴句子，也省字
 const STANCE_INJECT_MAX = 340;   // 380→340：L2 两块各 170 刚好够，多出的字挤掉的是判据   // chunk 注入总量上限（字）：480→380
+// [multi-axis] 叠加题要同时保住两层立场与一层方法，不能再拿单域 340 字预算让高分领域吃光配额。
+// 只在确实同时命中 gender + people（或共同题配二选一）时启用；普通轮预算不变。
+const STANCE_INJECT_MAX_MULTI = 680;
+// [flex-1.5.5] 明确点名一个方法并附带「怎么用/和另一个方法怎么配合」时，
+// 单域也从 340 提到 560，允许多带一两块真正点名的判据；不是所有轮次普遍加长。
+const STANCE_INJECT_MAX_FLEX = 560;
 // [budget] 最后一道闸：不管走整节、核心还是块，单轮立场段总长不超过这个数。
 // 整节注入最长曾到 870+ 字，一轮就要吃掉半屏预算，而且越长越容易被模型当台词念。
 const PROMPT_MAX = Math.max(600, Number(process.env.ADL_PROMPT_MAX) || 2400);
@@ -996,6 +1195,24 @@ const STANCE_WHOLE_RE = /^九、/;  // 坐标节整节注入：六问与九项�
 // [topic-level] 分档用的辅助正则（只新增，不改上面任何一条判定正则）。
 const STANCE_COORD_RE = /(国家利益|人民利益|集体利益|共同富裕|劳动者利益|境外舆论|舆论战|颜色革命|历史虚无|六问|谁获益|谁付账|替谁说话|转移矛盾|消耗团结|外部叙事|谁在靠|谁靠|谁在赚|谁赚|核心价值观|社会主义核心价值观|权利义务对称|公正法治|平等公正)/;
 const STANCE_CLASS_RE = /(阶级|上层|资本|剥削|压迫|劳动者|打工人|贫富|阶级斗争)/;
+// [multi-axis] 领域路由。先分「是不是性别问题、有没有公共/人民议题、是不是硬取舍」，再决定启用哪些专项。
+// 领域标签只决定给哪套立场，不单独决定强弱；强度仍由 level 控制，学术/词义/纯情绪照样可以压到 0。
+const STANCE_GENDER_DOMAIN_RE = /(性别|平权|女权|女拳|男权|男拳|田园女权|女利|女本位|男本位|父权|男凝|女凝|厌女|厌男|媚男|雌竞|普信|小仙女|捞女|渣男|妈宝|扶弟魔|凤凰男|婚驴|娇妻|婚女|单女|宝妈|爹味|国男|郭楠|下头男|汉子茶|剩女|剩男|光棍|女司机|处女情结|娘炮|阳刚之气|男子汉|重男轻女|重女轻男|冠姓|彩礼|嫁妆|婚房|婚后财产|婚姻|离婚|男女|男性|女性|男的|女的|男生|女生|男人|女人|(?:女|男)(?:同事|员工|领导|上司|下属|朋友|同学|室友|邻居|司机|医生|老师|乘客)|老公|老婆|丈夫|妻子|夫妻|男友|女友|男朋友|女朋友|相亲|结婚|婚礼|二婚|婆婆|丈母娘|婆媳|公婆|小姑子|大姑姐|公公|岳母|全职太太|家庭主妇|主妇|贤惠|贤妻良母|相夫教子|男主外女主内|家务|谁洗碗|谁做饭|谁带娃|情绪劳动|丧偶式|催婚|催生|催育|逼婚|月子|产后|孕产|怀孕|孕期|孕妇|产妇|保大保小|哺乳|产假|生育|二胎|丁克|不婚|独身|鸡娃|陪读|带娃|育儿|出轨|外遇|小三|婚外情|劈腿|家暴|家庭暴力|性侵|性骚扰|强奸|拐卖|诬告|性同意|堕胎|pua|情感操控|煤气灯|冷暴力|经济控制|物化|明码标价|按条件打分|提款机|性价比|打分|估值)/;
+// 只收有公共解释力的词；「公司/老板/员工」必须和劳动侵权语境同现，不能附近有家店名就注入。
+const STANCE_PEOPLE_STRONG_RE = /(人民|群众|公民|社会|公共|集体|国家|民族|人类|所有人|每个人|老百姓|普通人|弱势群体|底层|劳动者|劳动权益|劳工|工人|农民工|打工人|工人权益|资本|资本家|资产阶级|无产阶级|阶级|阶层|剥削|压迫|压榨|分配|贫富|共同富裕|税收|福利|社会保障|社保|医保|养老|教育|医疗|住房|房价|物价|就业|失业|裁员|辞退|解雇|开除|劝退|欠薪|讨薪|工资|薪水|薪酬|加班费|劳动法|工会|罢工|维权|消费者|农村|城乡|地区差距|政策|法律|制度|法治|公平正义|公正|正义|民主|人权|舆论|媒体|算法|垄断|内卷|躺平|机会公平|上升通道|阶层流动|寒门|学区|环境|环保|生态|气候|污染|能源|粮食|食品安全|战争|和平|国防|主权|殖民|霸权|制裁|国际|全球|人类命运|文明|科技革命|人工智能|自动化|抑郁症|精神健康|校园霸凌|霸凌|虐待|老人|儿童|残障|残疾|疫苗|药品|贫困|灾难|救灾|慈善|公益|志愿|见义勇为|正当防卫|死刑|安乐死|代孕|器官捐献|动物保护|核废水|难民|恐怖主义|反腐败|腐败|官僚主义|形式主义)/;
+const STANCE_LABOR_ABUSE_RE = /((老板|领导|上司|主管|公司|企业|工厂|雇主|单位).{0,16}(压榨|欺压|欺负|打压|开除|辞退|解雇|裁员|劝退|欠薪|克扣|拖欠|加班|逼|针对|甩锅|背锅|霸凌|穿小鞋|孤立|辞职|降薪|调岗)|(压榨|欺压|欺负|打压|开除|辞退|解雇|裁员|劝退|欠薪|克扣|拖欠|强制加班|无偿加班|职场霸凌|穿小鞋).{0,10}(老板|领导|上司|主管|公司|企业|工厂|雇主|员工|职工|打工人)?)/;
+const STANCE_PEOPLE_ASK_RE = /(为什么|为何|怎么看|怎么评价|如何看|如何看待|怎么理解|该不该|应不应该|是否应该|是否合理|是否公平|公不公平|合不合理|公平吗|合理吗|对不对|正确吗|算不算|算得上|怎么办|咋办|如何解决|怎么解决|如何分|怎么分|如何分配|该怎么|应该怎么|值不值|有没有道理|什么问题|啥问题|矛盾|冲突|争议|困境|危机|权利|义务|责任|剥削|压迫|歧视|伤害|侵害|影响|后果|代价|风险|未来|出路|趋势|前景|建议|讨论|评价|值得吗|重要吗|是不是真的|真相|原因|根源|本质|合法吗|合规吗|有没有|能不能|可不可以|会不会|要不要|该选|选哪|先救|只能|二选一|取舍|两难|重要|值得|(?:会|能|可以|要|该|值得|算|是).{0,12}(?:吗|呢|嘛|么))/;
+const STANCE_DILEMMA_RE = /(二选一|只能二选|只能选一个|只能保一个|只能救一个|只能要一个|只能给一个|只能留一个|只能去一个|只能顾一个|只能帮一个|只能留下一个|只能保住一个|只能救下|只够救|只够保|只够供|只够养|只够买|先救谁|先救哪|救谁|先救.{0,12}(还是|或者).{0,12}(救|保)|保大保小|先保谁|保谁|牺牲谁|放弃谁|该牺牲|要不要放弃|取舍|两难|左右为难|进退两难|电车难题|囚徒困境|都救|全都要|两者都要|同时保|资源有限|名额有限|物资有限|经费有限|预算有限|钱只够|时间只够|精力有限|只有一个名额|只有一个机会|孰轻孰重|哪个更重要|谁更重要|优先级|应该先救|该先救|先顾谁|先帮谁|不救谁)/;
+const STANCE_HUMAN_STAKE_RE = /(人|命|生命|救|医疗|医院|病人|伤|死|老人|孩子|儿童|孕妇|产妇|胎儿|婴儿|保大保小|保大人|保孩子|母亲|父亲|妈|爸|老婆|丈夫|妻|女友|男友|学生|员工|群众|穷人|灾民|难民|血|器官|名额|岗位|工作|机会|学位|补助|粮|水|电|房)/;
+// 新领域只在内容全部加载后才进入话题映射；旧映射原样保留，新增项是并列路由而非替换。
+STANCE_TOPIC_MAP.push(
+  [STANCE_DILEMMA_RE, ['破二选一', '审题']],
+  [/审题|题目|题意|题干|出题|真正问|问的是|没看懂题|答非所问/, ['审题', '破二选一']],
+  [/叠加态|一题多轴|交叉性|多轴|(?:既是|又是|双重|多重).{0,15}(?:歧视|压迫|困境|剥削|身份)/, ['一题多轴', '审题']],
+  [/群众路线|从群众中来|实践检验|没有调查|调查研究|政策评估|怎么落实|如何落地|试点/, ['群众实践', '方法论']],
+  [STANCE_PEOPLE_STRONG_RE, ['共同问题', '人民坐标']],
+  [STANCE_LABOR_ABUSE_RE, ['共同问题', '人民坐标']],
+);
 const STANCE_ACTIVE_RE = /(不做|从没|从不|老是|总是|天天|非得|非要|就不|还得|凭什么|难道|催|说三道四|指指点点|也能|也可以|也能当|凭什么不能|难道不能|就不行|怎么会|哪有|哪里比)/;
 // [transmit-assert] 转述句里带「都这样/全这样」是群体断言，不是单纯复述，不能因为转述就压到 0。
 const STANCE_TRANSMIT_ASSERT_RE = /(都这样|都一个样|全这样|都这样吧|都这么|没一个|就没见过|个个都|个个都是)/;
@@ -1013,10 +1230,12 @@ const STANCE_JOKE_RE = /(开玩笑|说笑|玩梗|别当真|逗你|随口说|皮�
 const STANCE_DEBUG = String(process.env.ADL_STANCE_DEBUG || '').toLowerCase() === 'on';
 
 const STANCE_LABELS = [
-  [/研究校准/, '研究校准'], [/方法论/, '方法论'], [/核心原则/, '核心原则'], [/历史与社会科学/, '历史断言'],
+  [/研究校准/, '研究校准'], [/^〇·五、顺序/, '顺序'], [/方法论/, '方法论'], [/核心原则/, '核心原则'], [/历史与社会科学/, '历史断言'],
+  [/审题/, '审题'], [/破二选一/, '破二选一'], [/群众路线|群众实践/, '群众实践'],
   [/阶级与利益/, '阶级利益'], [/判断顺序/, '判断顺序'], [/温柔/, '温柔'],
   [/女性困境/, '女性困境'], [/伪理中客/, '伪理中客'], [/亲密关系/, '亲密关系'],
-  [/词条怎么用/, '词条用法'], [/举一反三/, '举一反三'], [/毛式四问/, '毛式四问'], [/底线/, '底线'], [/核心价值观/, '核心价值观'], [/社会主义/, '人民坐标'], [/扣帽子/, '扣帽子'],
+  [/词条怎么用/, '词条用法'], [/举一反三/, '举一反三'], [/毛式四问/, '毛式四问'], [/底线/, '底线'],
+  [/共同问题/, '共同问题'], [/核心价值观/, '核心价值观'], [/社会主义/, '人民坐标'], [/一题多轴/, '一题多轴'], [/扣帽子/, '扣帽子'],
 ];
 function stanceLabel(heading) {
   const h = String(heading || '');
@@ -1095,6 +1314,7 @@ function stancePromptText(data) { return stanceResolve(data).text; }
 export function stanceInjectPlan(data) { return stanceResolve(data).plan; }
 export function stanceWarmup() { return ensureStanceVectors(); }
 export function stancePrefetch(sessionId, text) { return prefetchStanceVector(sessionId, text); }
+export { STANCE_TOPIC_ROUTES, matchStanceTopics };
 
 // [topic-level] 话题判定与分档同源：判定阈值与旧版一致（只增不减），命中后再给 0~3 的强度，
 // 强度决定本轮注入多少（0=零注入 1=只底线 2=底线+1块 3=底线+2块/整节+完整拟人）。
@@ -1102,6 +1322,9 @@ export function stancePrefetch(sessionId, text) { return prefetchStanceVector(se
 // 以前两者都按话题词选块，「帮我拆一下这套话术：男人就是要养家」会拿到「温柔」+女性困境，
 // 通篇没一个能用的句子——他要的是打法，给的是背景。
 const STANCE_PLAYBOOK_RE = /(帮我拆|拆一下|拆解|怎么回|怎么怼|怎么反驳|如何反驳|话术|怎么应对|教我|支招|回一句|怎么讲|怎么说回去)/;
+// [jyfs-public-claim] 公共论证题可由两类信号共同识别：明确要求拆说法 + 可争议的公共/劳动议题。
+// 不把单个「老板」「努力」「福利」词当立场触发，避免日常聊天被灌一套立场。
+const STANCE_CLAIM_TOPIC_RE = /(老板|领导|上司|主管|雇主|人事|hr|员工|职工|工人|农民工|打工人|年轻人|穷人|富人|懒人|懒汉|穷|补贴|补助|低保|救济|救助|福利|发钱|养老金|退休金|工资|薪水|薪酬|加班|加班费|福报|吃苦|奋斗|奉献|感恩|恩情|给机会|给岗位|养懒|市场万能|资本|国货|外国|国外|技术|ai|人工智能|机器|自动化|算法|教育|学区|房价|医疗|药价|政策|体制|编制|女权|男权|生育|彩礼|婚姻|农村|贫富|命运|公平|自由|民主|法治|消费者|多数人|少数人)/;
 const STANCE_JUDGE_RE = /(该怎么判|怎么判|谁的责任|谁对谁错|谁的错|该不该|算不算|这合理吗|有没有道理)/;
 export function stanceTopicGate(text, opts = {}) {
   const t = String(text || '');
@@ -1124,6 +1347,26 @@ export function stanceTopicGate(text, opts = {}) {
   const playbook = STANCE_PLAYBOOK_RE.test(t);
   const pseudoNeutral = STANCE_PSEUDO_NEUTRAL_RE.test(t);
   const judge = STANCE_JUDGE_RE.test(t);
+  // [multi-axis] 三套领域探针与强度正交：先认出题里有哪些轴，再看这道题问得多重。
+  const probe = STANCE_PROBE_RE.test(t);
+  // [atlas-1.5.5] 明确求方法/求正解一套立场地图的题：本来没有性别/公共大词，
+  // 旧版会以「元问题」压成 0。只认地图里明确的开路词（如毛式四问、归责顺序、
+  // GAMA-Bench、词条怎么用），不把普通词典释义和日常情绪咨询拉进来。
+  const atlas = matchStanceTopics(t);
+  const consult = atlas.consulting.length > 0;
+  // 公共论证题：既要明确在拆一种说法，也要落在公共/劳动/政策/群体解释上。
+  // 例如「这种说法对吗」不够，「老板说给工作就是恩情，这种说法对吗」才成立。
+  const claimProbe = STANCE_CLAIM_PROBE_RE.test(t) && STANCE_CLAIM_TOPIC_RE.test(t);
+  const peopleMention = STANCE_PEOPLE_STRONG_RE.test(t) || STANCE_LABOR_ABUSE_RE.test(t) || claimProbe;
+  const dilemma = STANCE_DILEMMA_RE.test(t);
+  const humanStake = STANCE_HUMAN_STAKE_RE.test(t);
+  // 取舍题里的「先救妈还是先救女友」不是在问性别立场：伴侣称谓只是题设角色，
+  // 先剥掉纯称谓看是否仍有结构性性别信号；若是「老婆被家暴/彩礼/保大保小」则照常命中。
+  const genderText = t.replace(/男朋友|女朋友|男友|女友|老公|老婆|丈夫|妻子|夫妻/g, '');
+  const genderDomain = Boolean(objectify || STANCE_GENDER_DOMAIN_RE.test(genderText) || (!dilemma && STANCE_GENDER_DOMAIN_RE.test(t)));
+  const peopleDomain = peopleMention || (dilemma && humanStake);
+  const peopleRaised = Boolean(peopleDomain && !severe && (argument || judge || claimProbe || STANCE_PEOPLE_ASK_RE.test(t) || coord || classIntent || (dilemma && humanStake)));
+  const dilemmaRaised = Boolean(dilemma && humanStake);
   let level = 0;
   // 3 档只留给「需要完整判据」的三类：严重侵害、阶级/坐标、门控；普通议题 1 块就够。
   if (severe || coord || classIntent) level = 3;
@@ -1146,9 +1389,15 @@ export function stanceTopicGate(text, opts = {}) {
   // [weak-issue] 弱信号配上议题判据词也给 1 块；以前只认 active 副词，
   // 「他出轨了但她说是缺爱」这种陈述句被整条丢掉。
   else if (weak && (active || issue)) level = 1;
+  // [multi-axis] 共同问题不再靠「男女词」借道上车：公共/劳动/分配/伦理题本身就能成立。
+  // 只有「领域词 + 真正在问评价/原因/办法/取舍」才抬档，光提到公司、教育或新闻不算。
+  if ((peopleRaised || dilemmaRaised) && level < 2) level = 2;
+  // 求方法/求校准不是来站性别队，也不是查一个普通词义；给轻量通用方法 +
+  // 本轮真正问到的那一节，不启动无关专项附则。严重侵害、玩笑降档等仍在后面。
+  if (consult && level < 2) level = 2;
   // 学术/临床/法律/统计语境：命中就压到 0（这里要的是实务建议，不是立场校准）
   // [meta-query] 词义/来历查询同理：问的是定义，给立场是答错题。但严重侵害不压。
-  if ((neutral && !libraryHit && !objectify && !historyRewrite) || (metaQuery && !severe && !objectify && !historyRewrite)) level = 0;
+  if (((neutral && !libraryHit && !objectify && !historyRewrite) || (metaQuery && !severe && !objectify && !historyRewrite)) && !consult) level = 0;
   // [joke] 带玩笑标记的按调侃处理，最多 1 块；但严重侵害不降——「开玩笑说要打死她」不是玩笑。
   const joke = STANCE_JOKE_RE.test(t);
   if (joke && !severe && level > 1) level = 1;
@@ -1156,197 +1405,358 @@ export function stanceTopicGate(text, opts = {}) {
   // 但「他说女人都这样」里带群体断言，那不是单纯复述，是他把一个群体定性了，照常处理。
   // [obj-relay] 物化同理：「她说这基金估值低」被转述降档后只剩 1 档，
   // 可这句真正要校准的是「拿资产逻辑算人」，不该因为套了「她说」就掉档。
-  if (transmit && level > 1 && !STANCE_TRANSMIT_ASSERT_RE.test(t) && !objectify) level -= 1;
+  // [jyfs-quote] 「有人说发补贴养懒人，这种说法站得住吗」是在请人检验这套说法，
+  // 不是他在转述主张；求拆论证的题不能按传话降档，否则最该校准的话术只剩半档。
+  if (transmit && level > 1 && !STANCE_TRANSMIT_ASSERT_RE.test(t) && !objectify && !claimProbe && !consult) level -= 1;
   // 回退开关：ADL_TOPIC_LEVEL=off 时退回到「命中即全量」的上一轮行为。
   if (LEVEL_OFF && level > 0) level = 3;
   const reason = level >= 3 ? (severe ? 'severe' : (coord || classIntent) ? 'class' : 'argue')
-    : level === 2 ? (issue ? 'issue' : 'library')
+    : level === 2 ? (dilemmaRaised ? 'dilemma' : consult && !(peopleRaised || (strong || mid || weak) && issue) ? 'consult' : (peopleRaised && !issue) ? 'people' : issue ? 'issue' : 'library')
       : level === 1 ? (strong ? 'statement' : mid ? 'mid' : 'weak') : 'none';
-  return { level, strong, mid, weak, issue, severe, neutral, objectify, historyRewrite, argument, coord, classIntent, active, transmit, libraryHit, playbook,
-    pseudoNeutral, judge, metaQuery, reason };
+  return { level, strong, mid, weak, issue, severe, neutral, objectify, historyRewrite, argument, coord, classIntent, active, transmit, libraryHit, playbook, probe, claimProbe, atlas, consult,
+    pseudoNeutral, judge, metaQuery, reason, genderDomain, peopleDomain, peopleMention, dilemma, humanStake, domains: [
+      ...(genderDomain ? ['gender'] : []), ...(peopleDomain ? ['people'] : []), ...(dilemmaRaised ? ['dilemma'] : []),
+    ] };
 }
 
 function computeStance(data) {
-  const empty = { text: '', plan: { gate: false, level: 0, core: '', sections: [], chunks: [], chars: 0 } };
+  const empty = { text: '', plan: { gate: false, level: 0, core: '', genderCore: '', domains: [], sections: [], chunks: [], chars: 0 } };
   if (!data?.switches?.stance) return empty;
   const selected = readStance();
   const full = String(selected.text || '');
   if (!full.trim()) return empty;
   const isDefault = selected.id === DEFAULT_STANCE_ID;
   // 全局注入：不判断话题，选中哪个立场就持续注入哪个。
-  if (selected.mode === 'global') return { text: full, plan: { gate: true, level: 3, core: 'global', sections: [], chunks: [], chars: full.length } };
+  if (selected.mode === 'global') return { text: full, plan: { gate: true, level: 3, core: 'global', genderCore: '', domains: ['global'], sections: [], chunks: [], chars: full.length } };
   const sections = stanceSections(full);
   if (!sections.length) {
-    // [corrupt] 解析不出任何一节，说明正文被截断或写坏了——正常正文一定有 ## 标题。
-    // 原来这里不管正文是什么都原样拼在 STANCE_CORE 后面：实测把 stance.md 写成「坏了」，
-    // 注入变成 724（核心）+ 2（垃圾）+ 换行 = 728 字，垃圾混进提示词。
-    // 短到不像一份立场文档就只给核心判据，宁可少给一节也不带脏东西进上下文。
+    // 解析不出任何一节：短到不像一份立场文档就只给通用核心判据，不把脏正文混进上下文。
     const usable = full.trim().length >= 100;
     const text = isDefault ? [STANCE_CORE, usable ? full : ''].filter(Boolean).join('\n') : full;
-    return { text, plan: { gate: true, level: 3, core: 'full', sections: [], chunks: [], chars: text.length } };
+    return { text, plan: { gate: true, level: 3, core: 'full', genderCore: '', domains: [], sections: [], chunks: [], chars: text.length } };
   }
-  // [hardening] 命中项必须是数组：外部传入数字/字符串时不再抛 "is not iterable"
   const praiseHits = Array.isArray(data.praiseHits) ? data.praiseHits : [];
   const libraryHits = Array.isArray(data.libraryHits) ? data.libraryHits : [];
   const q = String(data.matchText || data.source?.text || '') + ' ' + [...praiseHits, ...libraryHits].map((h) => String(h?.term || '')).join(' ');
   const hitList = [...praiseHits, ...libraryHits];
   const libraryHit = hitList.some((h) => h && (h.praise === true || !STANCE_GENERIC_HIT.has(String(h.term || ''))));
-  // [topic-level] 判定交给 stanceTopicGate，这里只管按档位决定注入量。
   const gate = stanceTopicGate(q, { libraryHit });
-  // ally_lite 只给模式头，不抬档；完整 ally（要武器库）与 counter 才需要全套判据。
   const _labelMode = resolveLabelMode(data);
   const labelOn = _labelMode === 'ally' || _labelMode === 'counter';
+  // [stance-v2] 默认立场只传证据与任务信号，不再在这里把通用核心、性别专项和武器叠加。
+  if (isDefault && STANCE_V2_ACTIVE) {
+    const legacy = {
+      level: gate.level, severe: gate.severe, genderDomain: gate.genderDomain, peopleDomain: gate.peopleDomain,
+      dilemmaRaised: Boolean(gate.dilemma && gate.humanStake), historyRewrite: gate.historyRewrite, objectify: gate.objectify,
+      pseudoNeutral: gate.pseudoNeutral, argument: gate.argument, judge: gate.judge, classIntent: gate.classIntent,
+      coord: gate.coord, consult: gate.consult, claimProbe: gate.claimProbe, playbook: gate.playbook,
+    };
+    const r = planStanceV2({ text: q, labelMode: _labelMode, compact: Boolean(data.compact), legacy });
+    if (r.text) { try { data.__stanceV2Applied = true; } catch {} }
+    return { text: r.text, plan: r.plan };
+  }
+  // 「怎么反驳」也会命中打法门，但只有真正进入 ally/counter 的轮次才由专用武器
+  // 接管选块；ally_lite/无武器标签（如公共议题「AI抢工作怎么反驳」）仍按地图
+  // 取举一反三对应子块与共同问题的 AI 块，免得普通求解释被压成单块。
+  const weaponDoor = gate.playbook && labelOn;
   const level = Math.max(gate.level, labelOn ? 3 : 0);
-  // [meaning] 问词义且词库确实命中了词条：给 110 字口径，既不灌整段立场，也不至于只剩模式头。
-  // 只认「真命中」：问抽象概念（上层建筑）没有词条，照旧静默。
   if (!level && gate.metaQuery && libraryHit) {
     return { text: PROMPT_MEANING, plan: { ...empty.plan, level: 0, meaning: true, label: _labelMode || '', chars: PROMPT_MEANING.length } };
   }
   if (!level) {
     if (STANCE_DEBUG) console.log('[stance] gate0', q.slice(0, 40));
-    // [fix] 无档位也要把 label 带出去：correct 靠它切口气，否则认错文案注入了、口气还是默认的。
     return { text: '', plan: { ...empty.plan, label: _labelMode || '' } };
   }
   const severe = gate.severe;
+  // [multi-axis] 本轮真正启用的专项。方法层不单独列块：通用核心每轮都带毛泽东思想与审题/取舍方法，
+  // 只有复杂题才额外选方法块；gender / people 是专项层，按题组合而不是互相顶替。
+  const axisGender = Boolean(gate.genderDomain);
+  const axisPeople = Boolean(gate.peopleDomain);
+  const axisDilemma = Boolean(gate.dilemma && gate.humanStake);
+  const domains = [
+    ...(axisGender ? ['gender'] : []),
+    ...(axisPeople ? ['people'] : []),
+    ...(axisDilemma ? ['dilemma'] : []),
+  ];
+  const multi = axisGender && axisPeople;
 
   const qv = stanceQueryVectors.get(q.slice(0, 1000)) || stanceQueryVectors.get(String(data.source?.text || '').slice(0, 1000)) || null;
   const idx = stanceVectorIndex?.sig === stanceSig() ? stanceVectorIndex : null;
-  // [history-rewrite] 改归属的句子和「历史断言」节字面重合度低，打分选不中就成了判了没内容，
-  // 所以命中时直接把那一节提到最前。物化同理（它有专属语气段，这里只保证判据也能选到）。
-  // [dedupe-playbook] 求打法时 PROMPT_LABEL 已经把整副武器库（约 550 字）给全了，
-  // 再去 stance.md 抢「扣帽子」那一节，等于同一件事发两份。这里改成补「判断顺序」，
-  // 武器库负责怎么落嘴、顺序负责先看什么，正好互补，还省一块。
-  // [dedupe-playbook] 求打法时 PROMPT_LABEL 已经把整副武器库（约 550 字）给全了，
-  // 再去 stance.md 抢「扣帽子」那一节就是同一件事发两份，改成补「判断顺序」互补。
-  // 但只有在武器库真会给的时候才这么换：labelOn 为假（转述、无求教等）时没有武器库，
-  // 这时必须还选扣帽子节，否则「求打法」两头落空——一个字打法都没有。
-  const mustPick = gate.playbook ? (labelOn ? /判断顺序|因果/ : /扣帽子|打法/)
-    : gate.judge ? /判断顺序|因果/
-      : gate.historyRewrite ? /历史|断言/
-        // [obj-pick] 物化场景原来指向「底线|核心原则」，但专门讲这事的「物化与对冲」节反而选不上，
-        // 结果通篇在讲原则、没回答「他拿尺子量我，我能不能量回去」。改成直指该节，底线作连锁兜住。
-        // 只指向物化节：带「|判断顺序」会让两块同分，判断顺序靠向量分反超，主块就歪了。
-        // 判断顺序交给 STANCE_LINK 连锁补，正好一块主一块配。
-        : gate.objectify ? /物化与对冲/
-          // [pseudo-neutral] 伪中立开场最该配的就是「伪理中客」那节，不然会去讲女性困境/历史断言，
-          // 答的是「她惨不惨」，问的其实是「他这套中立是真是假」。
-          : gate.pseudoNeutral ? /伪理中客/ : null;
+  // [jyfs-route] 明确要拆论证时，主选「举一反三」而不是通用「判断顺序」。
+  // 只在 ally / 无武器标签时接管；counter 仍走顶回群体极端，不递拆解刀法。
+  // 真取舍仍优先破二选一；严重侵害的底线由下方 floor 强制补回。
+  const probeIntent = Boolean(gate.claimProbe || (gate.playbook && gate.probe));
+  // [priority-1.5.5] 一题可以同时问几件事，旧版只能有一个 mustPick：问了「既是
+  // 性别又是阶级怎么分析」，会拿到材料和字段却漏掉「一题多轴」；问方法元问题
+  // 干脆 0 档。现在用焦点集：明确点名的主题主节都保底，各取最相关的一块；
+  // 其他域再按相关性补位。只有扣帽子武器仍保持专用四态门，不混进普通焦点。
+  const focusLabels = [];
+  const addFocus = (label) => { if (label && !focusLabels.includes(label)) focusLabels.push(label); };
+  let mustPick = null;
+  if (weaponDoor) {
+    // 要打法且走 ally：武器库另发，这里补拆论证或判断流程；counter 不递打法。
+    mustPick = ((_labelMode === 'ally' || !labelOn) && probeIntent) ? /举一反三/ : labelOn ? /判断顺序|因果/ : /扣帽子|打法/;
+  } else {
+    for (const label of gate.atlas?.focused || []) addFocus(label);
+    if (axisDilemma) addFocus('破二选一');
+    if (probeIntent) addFocus('举一反三');
+    if (gate.judge) addFocus('判断顺序');
+    if (gate.historyRewrite) addFocus('历史断言');
+    if (gate.objectify) addFocus('物化与对冲');
+    if (gate.pseudoNeutral) addFocus('伪理中客');
+  }
   const scored = sections.map((s) => {
     const vector = idx?.sections?.find((x) => x.heading === s.heading)?.vector;
     const cos = qv && vector ? stanceVec(qv, vector) : null;
     let score = lexicalStanceScore(s, q) + (cos !== null ? cos * 12 : 0);
-    if (mustPick && mustPick.test(s.heading)) score += 1000;
+    if (focusLabels.includes(stanceLabel(s.heading)) || (mustPick && mustPick.test(s.heading))) score += 1000;
     return { s, score, cos };
   });
   scored.sort((a, b) => b.score - a.score);
   const cosList = scored.filter((x) => x.cos !== null).map((x) => x.cos);
   const bestCos = cosList.length ? Math.max(...cosList) : null;
-  // [sim-floor] 有向量且相关度太低才拦；强议题词表已很准，直接豁免。
-  if (bestCos !== null && bestCos < STANCE_SIM_FLOOR && !severe && !libraryHit && !gate.strong) {
+  // 公共/取舍题由专门门控负责准入；一旦准入，不再因通用向量与性别语料距离略远被静默。
+  if (bestCos !== null && bestCos < STANCE_SIM_FLOOR && !severe && !libraryHit && !gate.strong && !gate.peopleDomain && !gate.dilemma) {
     if (STANCE_DEBUG) console.log('[stance] floor drop', bestCos.toFixed(3), q.slice(0, 40));
     return empty;
   }
 
   const top = scored[0];
-  // [coord] 坐标词命中时直接整节注入九节：国家/人民/集体/共同富裕等判据只写在这里，
-  // 交给词法排序会被「一·六 阶级与利益」抢走，反而丢掉六问与九项。
   const coordIntent = gate.coord;
   const whole = top && STANCE_WHOLE_RE.test(top.s.heading)
     ? top.s
-    : coordIntent ? sections.find((x) => STANCE_WHOLE_RE.test(x.heading)) || null : null;
+    // [whole-precision] 不再因为题面有「公平/核心价值观」就一律铺人民坐标。
+    // 只有题面确实点名人民立场/人民坐标/六问九项，或评分第一就是九节，才整节给；
+    // 问「自由平等公正法治」应命中核心价值观块，问「人民立场和核心价值观」
+    // 则整节坐标 + 核心价值观的针对性补充块，两者都保留。
+    : (coordIntent && focusLabels.includes('人民坐标')) ? sections.find((x) => STANCE_WHOLE_RE.test(x.heading)) || null : null;
   const classIntent = gate.classIntent;
-
-  const skipBlocks = Boolean(level <= 0 || (data.question && !data.critical)); // [refill] 沾边档也给 1 块：底线不是全部判据
+  const skipBlocks = Boolean(level <= 0 || (data.question && !data.critical));
   let chunkList = [];
-  if (!whole && STANCE_CHUNK_MODE && !skipBlocks) {
-    const pool = Array.isArray(idx?.chunks) && idx.chunks.length ? idx.chunks : stanceChunks(full);
+  const pool = Array.isArray(idx?.chunks) && idx.chunks.length ? idx.chunks : stanceChunks(full);
+  // 只在复杂题给整节坐标补块：普通性别/阶级题原有整节行为不变，叠加题仍须拿到性别块与方法块。
+  const needSupplement = Boolean(whole && !data.compact && !weaponDoor && (multi || axisDilemma || focusLabels.some((l) => l !== '人民坐标')));
+  if ((!whole || needSupplement) && STANCE_CHUNK_MODE && !skipBlocks) {
     const secScore = new Map(scored.map((x) => [x.s.heading, x.score]));
+    const atlasMatchedLabels = new Set();
+    for (const route of STANCE_TOPIC_ROUTES) if (gate.atlas?.matched?.includes(route.id)) for (const label of route.labels) atlasMatchedLabels.add(label);
+    const allowed = (label) => {
+      // 扣帽子全节只走专用四态通道；不是普通「话题相关」可以捞出来的块。
+      if (label === '扣帽子') return false;
+      // [soft-scope-1.5.5] 旧版用性别/公共两张硬黑名单：男性劳动者被压到喘不过气
+      // 拿不到温柔，公共历史/研究方法拿不到历史断言/研究校准，顺序总纲永远被清零。
+      // 现在领域只决定默认范围，明确题材可跨域取用；专项核心仍由 axisGender 控制，
+      // 不会因为取了温柔就给公共题灌整套性别附则。
+      if (label === '核心原则') return atlasMatchedLabels.has('核心原则') || focusLabels.includes('核心原则');
+      if (label === '顺序') return atlasMatchedLabels.has('顺序') || focusLabels.includes('顺序');
+      if (label === '研究校准') return atlasMatchedLabels.has('研究校准') || focusLabels.includes('研究校准');
+      if (label === '历史断言') return atlasMatchedLabels.has('历史断言') || gate.historyRewrite || focusLabels.includes('历史断言');
+      if (STANCE_PEOPLE_ONLY_LABELS.has(label)) return axisPeople || atlasMatchedLabels.has(label) || focusLabels.includes(label);
+      if (STANCE_GENDER_ONLY_LABELS.has(label)) return label === '温柔' || axisGender || atlasMatchedLabels.has(label) || focusLabels.includes(label);
+      return true;
+    };
+    const queryBigrams = stanceQueryBigrams(q);
+    const normalizedQuery = normalize(q);
     const ranked = pool.map((c) => {
       const cos = qv && c.vector ? stanceVec(qv, c.vector) : 0;
-      let score = (secScore.get(c.heading) || 0) * 0.35 + cos * 12;
-      // [history-rewrite] 岁月史书那半段单独成块，词法上抢不过开头的四层拆解，直接提上来。
+      const cue = stanceChunkCueBonus(c, q, normalizedQuery);
+      let score = (secScore.get(c.heading) || 0) * 0.35 + cos * 12 + stanceChunkAffinity(c, queryBigrams) + cue;
       if (gate.historyRewrite && /岁月史书/.test(c.text)) score += 1000;
-      // [order-yield] 「顺序」节是总纲，不进块竞争：它挤掉过真正的判据块
-      // （温柔块因此从 2 块掉到 1 块），而它的精神已由语气段承担。
-      if (/^顺序/.test(c.label)) score = 0;
-      return { c, score };
-    }).filter((x) => x.score > 0 && !(isDefault && x.c.label === '核心原则'));
-    // [bug] 这里以前把「底线」也一起排除了，结果家暴、「女人就该打」这种最该给底线的场景
-    // 拿不到底线块，掉进下面的整节兜底分支，反而灌进 700 字。核心原则排除就够了——core 已经含它。
+      return { c, score, cue };
+    }).filter((x) => x.score > 0 && allowed(x.c.label) && !(whole && x.c.heading === whole.heading));
     ranked.sort((a, b) => b.score - a.score);
-    // [budget] 求打法那轮 PROMPT_LABEL 已经给了约 550 字落嘴方法，主块再给 2 块就是复读，限 1 块。
-    // [compact] 精简档只留 1 块：长对话里 2 块就是白烧 token，主块已能独立成立。
-    const limit = (data.compact || gate.playbook) ? 1 : (level >= 2 ? 2 : 1); // [refill] L2 也给 2 块，跨块推理不断链
+    if (String(process.env.ADL_STANCE_ROUTE_DEBUG || '').toLowerCase() === 'on') {
+      const best = new Map();
+      for (const x of ranked) if (!best.has(x.c.label)) best.set(x.c.label, x.score);
+      console.log('[stance-rank]', JSON.stringify({ focus: focusLabels, allowed: [...best.keys()], top: [...best.entries()].slice(0, 14).map(([k, v]) => [k, Number(v.toFixed(1))]) }));
+      console.log('[stance-chunks]', JSON.stringify(ranked.slice(0, 24).map((x) => [x.c.label, Number(x.score.toFixed(1)), x.c.text.slice(0, 18)])));
+    }
+
+    // [adaptive-1.5.5] 三层取块：① 点名焦点各取一块；② 已准入的领域各保一块，
+    // 组内谁最相关谁上（男性压力不再被固定配「女性困境」）；③ 剩余按实得分补位。
+    // 简单轮仍 1—2 块/340 字；只有叠加、真取舍、多焦点/明确求方法才扩容。
+    const layered = !data.compact && !weaponDoor && (multi || (axisPeople && axisDilemma));
+    // 有些自然问法没有报出方法名（「市场万能为什么是万能借口」「有哪些预设和偷换」），
+    // 但块级索引已明确认出了子题。它只扩大「取哪几块」的调度范围，仍受 allowed()
+    // 的领域白名单约束；不把词法命中反过来当整节主题或扣帽子武器。
+    const cueLabels = weaponDoor ? [] : [...new Set(ranked.filter((x) => x.cue > 0).map((x) => x.c.label))].filter((l) => allowed(l));
+    const selectionFocus = [...new Set([...focusLabels, ...cueLabels])];
+    const adaptiveFocus = !data.compact && !weaponDoor && (gate.consult || selectionFocus.length > 0);
+    let limit = (data.compact || weaponDoor) ? 1 : (level >= 2 ? 2 : 1);
+    let cap = level >= 3 ? 3 : 2;
+    let maxChars = STANCE_INJECT_MAX;
+    if (layered) {
+      limit = Math.max(limit, multi ? 4 : 3, Math.min(4, selectionFocus.length + 2));
+      maxChars = STANCE_INJECT_MAX_MULTI;
+      cap = multi ? 4 : Math.max(cap, 3);
+    } else if (adaptiveFocus) {
+      maxChars = selectionFocus.length > 1 || gate.consult || cueLabels.length > 0 ? STANCE_INJECT_MAX_FLEX : STANCE_INJECT_MAX;
+      limit = Math.max(limit, Math.min(4, selectionFocus.length + 1));
+      cap = Math.max(cap, limit);
+    }
+    // [overview-1.5.5] 用户明确问「四问是什么/二选一有哪三类/共同问题包括哪些/
+    // 这套方法的顺序是什么」时，只掏第一块会答不全。对明确求整套方法或总览的
+    // 焦点节，给该节全部语义块（仍逐块，不把其他节倒进来），深度预算上限1100字；
+    // 子问题如「怎么抓主要矛盾」「怎么换结论」不含总览词，只由块级索引取那一块。
+    const overviewRe = /(是什么|(?<!为)什么是|啥是|什么意思|怎么用|如何用|如何使用|用法|包括什么|包括哪些|有哪些|有哪几|哪[一二三四五六七八九十0-9]+(?:个|类|种|条|步|点|层|方面)|完整|全部|逐条|逐项|分别是什么|分别讲|怎么分类|分为哪|内容)/;
+    const subaspectRe = /具体问题具体分析|抓主要矛盾|矛盾的主要方面|换主语|换位置|换结论|换层次|换边界|客观硬约束|人为稀缺|假二选一|虐待|关键词|预设|偷换|试点评估|从群众中来|到群众中去|人工智能|(?:^|[^a-z])ai(?:[^a-z]|$)|自由平等|诚实友善|爱国敬业|价值冲突|治标|治本|交叉.{0,4}困境|先列.{0,4}轴|不抢题|分主次/i;
+    let deepLabels = [], deepCount = 0, deepLen = 0;
+    if (!data.compact && !weaponDoor && gate.consult && focusLabels.length && overviewRe.test(q) && !subaspectRe.test(q)) {
+      for (const label of focusLabels) {
+        if (label === '人民坐标' || label === '扣帽子') continue;
+        const pieces = pool.filter((c) => c.label === label);
+        if (pieces.length <= 1) continue;
+        const len = pieces.reduce((n, c) => n + c.text.length, 0);
+        // 多焦点总览也先装得下才装；单节最长1062（举一反三），上限1100。
+        if (deepLen + len > 1100) continue;
+        deepLabels.push(label); deepLen += len; deepCount += pieces.length;
+      }
+    }
+    if (deepCount) {
+      limit = Math.max(limit, deepCount + 1);
+      cap = Math.max(cap, deepCount + 1);
+      maxChars = Math.max(maxChars, deepLen + 170);
+    }
     let total = 0;
-    // [dedupe] 同一节最多取一块：同节两块内容重复，既费字又在拼读时制造割裂。
     const seenHeading = new Set();
-    for (const x of ranked) {
-      if (chunkList.length >= limit) break;
-      if (chunkList.length && total + x.c.text.length > STANCE_INJECT_MAX) break;
-      if (seenHeading.has(x.c.heading)) continue;
+    const headingCounts = new Map();
+    const pickedChunks = new Set();
+    const take = (x, allowSame = false) => {
+      if (!x) return false;
+      if (pickedChunks.has(x.c)) return false;
+      const already = headingCounts.get(x.c.heading) || 0;
+      if (already && !allowSame) return false;
+      if (chunkList.length >= limit) return false;
+      if (chunkList.length && total + x.c.text.length > maxChars) return false;
       seenHeading.add(x.c.heading);
+      headingCounts.set(x.c.heading, already + 1);
+      pickedChunks.add(x.c);
       chunkList.push(x.c);
       total += x.c.text.length;
+      return true;
+    };
+    // ① 焦点：每一节都取自己得分最高的块，不按节号或原句顺序抢。
+    for (const label of selectionFocus) {
+      const got = ranked.find((x) => x.c.label === label && !seenHeading.has(x.c.heading));
+      if (got) take(got);
     }
-    // [severe-floor] 严重侵害/煽动暴力必须带底线判据。词法上加个「打」字跟「底线」节没什么
-    // 共现，向量也拉不动，结果「女人就该打」被判去讲女性困境——角度全错。这里直接兜住。
+    // 总览：主节全部块按原文顺序补齐；或同节多个子题都有明确词法锚点时，
+    // 把命中的其他块也带上（如「硬约束/人为稀缺/假二选一」跨前两块）。
+    if (deepLabels.length) {
+      for (const label of deepLabels) for (const c of pool) if (c.label === label) take({ c }, true);
+      const documentOrder = new Map(pool.map((c, i) => [c, i]));
+      chunkList.sort((a, b) => (documentOrder.get(a) ?? 0) - (documentOrder.get(b) ?? 0));
+    } else {
+      for (const label of selectionFocus) for (const x of ranked) {
+        if (x.c.label === label && x.cue > 0 && !chunkList.some((c) => c.heading === x.c.heading && c.text === x.c.text)) take(x, true);
+      }
+    }
+    // ② 领域保底：只在已启用的轴内选，候选按实得分排；谁更贴题谁拿名额。
+    if (layered) {
+      const groups = [];
+      const matches = (c, kind) => kind === '方法' ? STANCE_METHOD_LABELS.has(c.label)
+        : kind === '性别' ? STANCE_GENDER_ONLY_LABELS.has(c.label) || c.label === '底线'
+          : kind === '公共' ? STANCE_PEOPLE_ONLY_LABELS.has(c.label) : false;
+      const hasKind = (kind) => chunkList.some((c) => matches(c, kind));
+      // 严重题先由下方底线 floor 保证底线条，不在这里硬拿底线顶掉更具体的关怀块。
+      if ((multi || axisDilemma) && !hasKind('方法')) groups.push('方法');
+      if (axisGender && !hasKind('性别')) groups.push('性别');
+      if (axisPeople && !whole && !hasKind('公共')) groups.push('公共');
+      // 让最高相关的缺口先补，但仍保证不同组各有一个候选。
+      const picks = groups.map((kind) => {
+        let candidates = ranked.filter((x) => matches(x.c, kind) && !seenHeading.has(x.c.heading) && x.c.label !== '扣帽子');
+        // 真取舍的方法配额不能只拿泛方法论：优先审题/破二选一。
+        if (kind === '方法' && axisDilemma && !multi && !focusLabels.includes('一题多轴')) {
+          const core = candidates.filter((x) => x.c.label === '审题' || x.c.label === '破二选一');
+          if (core.length) candidates = core;
+        }
+        return { kind, got: candidates[0] || null };
+      }).filter((x) => x.got).sort((a, b) => b.got.score - a.got.score);
+      for (const { got } of picks) take(got);
+      // [dual-care] 女性劳动者同时明确提到被压榨、撑不住时，温柔与女性困境都在
+      // 高分（不是固定让某一性别优先）。若两者相对得分都高，两个都给；只有
+      // 男性压力信号时女性困境分数低，不会因「这是性别题」被硬配进来。
+      if (axisGender) {
+        const care = ranked.filter((x) => x.c.label === '温柔' || x.c.label === '女性困境');
+        const topCare = care[0];
+        if (topCare && topCare.score >= 18) {
+          const otherLabel = topCare.c.label === '温柔' ? '女性困境' : '温柔';
+          const other = care.find((x) => x.c.label === otherLabel);
+          if (other && other.score >= 18 && other.score >= topCare.score * 0.6) take(other);
+        }
+      }
+      // 公共取舍若只给到破题一块，再补另一块方法判据；仍受同一上限与字数约束。
+      if (!multi && axisDilemma && chunkList.length < limit && !chunkList.some((c) => c.label === '审题' || c.label === '破二选一' || STANCE_METHOD_LABELS.has(c.label))) {
+        for (const x of ranked) if ((x.c.label === '审题' || x.c.label === '破二选一') && take(x)) break;
+      }
+    }
+    // 整节坐标已经把六问九项完整给出，只补题面另行点名的焦点（如核心价值观），
+    // 不再让向量顺手塞进几个「沾边但没点名」的块；没有整节时再按得分补位。
+    if (!whole && !layered) for (const x of ranked) {
+      if (chunkList.length >= limit) break;
+      take(x);
+    }
+    // 严重侵害/煽动暴力必须带底线。先腾出预算再放到最前，不能因叠加配额把底线挤没。
     if (severe && !chunkList.some((c) => c.label === '底线')) {
       const base = pool.find((c) => c.label === '底线');
       if (base) {
-        chunkList.unshift({ ...base, text: base.text.slice(0, STANCE_CHUNK_MAX) });
-        // [budget] 后置插入不受 limit 管，会把 2 块顶成 3 块、字数破顶。底线必须留，砍尾部。
-        const cap = level >= 3 ? 3 : 2;
-        while (chunkList.length > cap) chunkList.pop();
+        const piece = { ...base, text: base.text.slice(0, STANCE_CHUNK_MAX) };
+        while (chunkList.length && (chunkList.length >= cap || (chunkList.length && total + piece.text.length > maxChars))) {
+          const dropped = chunkList.pop();
+          total -= dropped.text.length;
+          pickedChunks.delete(dropped);
+          const left = (headingCounts.get(dropped.heading) || 1) - 1;
+          if (left > 0) headingCounts.set(dropped.heading, left); else { headingCounts.delete(dropped.heading); seenHeading.delete(dropped.heading); }
+        }
+        chunkList.unshift(piece);
+        total += piece.text.length;
       }
     }
-    // [chain] L3 连锁注入：主块所在节有配对节时，补一小块把另一半判据带上。
-    // 不占 limit 名额（limit 管的是「主块最多几块」），但共享受字上限，且只补 90 字。
-    if (level >= 2 && chunkList.length && !gate.playbook && !data.compact) {
+    // 单域保留原来的配对连锁；多域已按专项配额组合，不再额外堆同质补充块。
+    if (!layered && !adaptiveFocus && level >= 2 && chunkList.length && !weaponDoor && !data.compact) {
       const wantLabel = STANCE_LINK[chunkList[0].label];
       if (wantLabel) {
         const extra = pool.find((c) => c.label === wantLabel && !chunkList.some((x) => x.heading === c.heading));
-        // [budget] 连锁是后置追加，之前既不查块数也不查总长，「一般轮」能涨到 3 块 985 字。
-        // 主块已经能独立成立，补不下就不补——宁可少一块，不要为了补而超预算。
         if (extra && extra.text.trim()) {
           const piece = extra.text.slice(0, STANCE_LINK_MAX);
-          // total 是上面累加好的主块总长，直接用，别在这儿重新算（wantFull 这时还没声明）。
-          const cap = level >= 3 ? 3 : 2;
-          if (chunkList.length < cap && total + piece.length <= STANCE_INJECT_MAX) {
-            chunkList.push({ ...extra, text: piece });
-          }
+          if (chunkList.length < cap && total + piece.length <= maxChars) chunkList.push({ ...extra, text: piece });
         }
       }
     }
-    // 兜底上限：severe-floor 的 unshift 不占 limit 名额，加连锁最多能到 4 块。
-    // 3 块已经是「底线 + 主角度 + 配对判据」的完整闭环，再堆就是复读。
-    if (chunkList.length > 3) chunkList.length = 3;
+    if (chunkList.length > cap) chunkList.length = cap;
   }
   let wholeSections = [];
   if (!chunkList.length && !whole && !skipBlocks) {
     let picked = scored.slice(0, (data.compact || !gate.strong || classIntent) ? 1 : 2).map((x) => x.s);
-    if (isDefault) picked = picked.filter((s) => s.heading !== '一、核心原则');
     wholeSections = picked;
   }
-  // [core-tier] 常驻底线分两档：L3（严重侵害/阶级坐标/门控）给 full，L2 及以下给 lite。
-  // lite 里已经含「权利义务对称、不各打五十大板、先定行为证据同意权力、对调只查双标与归因」，
-  // 缺的是历史断言四层和六问——那两块恰恰只在 L3 场景用得上。L2 给 full 等于每次多 200 字废话。
-  // [budget] 求打法轮给 full 底线等于「550 字武器库 + 478 字理论」双份长文。
-  // 那一轮要的是能发出去的句子，判据给精炼版就够；判断/侵害类仍走 full。
+  // [core-tier] 通用核心每轮都有实事求是与毛式方法；公共题给 full 社会主义坐标，
+  // 性别专项只在 gender 轴启用：性别题拿平权附则，公共题完全拿掉性别开头，叠加题两套都拿。
   const leanCore = gate.playbook && !severe && STANCE_CORE_MODE !== 'full';
-  // [compact] 精简档一律 lite：full 核心 478 字里有一半是 L3 才用得上的历史断言与六问。
-  const wantFull = data.compact ? false : (STANCE_CORE_MODE === 'lite' ? false : (STANCE_CORE_MODE === 'full' || (level >= 3 && !leanCore)));
+  const wantFull = data.compact ? false : (STANCE_CORE_MODE === 'lite' ? false : (STANCE_CORE_MODE === 'full' || (((level >= 3 || axisPeople || axisDilemma) && !leanCore))));
   const core = isDefault ? (wantFull ? STANCE_CORE : STANCE_CORE_LITE) : '';
-  const blocks = whole
-    ? ['\n【' + stanceLabel(whole.heading) + '】' + whole.text]
-    : chunkList.length
-      ? chunkList.map((c) => '\n【' + c.label + '】' + c.text)
-      // [history-rewrite] 岁月史书那条在节末，截断线一卡就没了，命中时给整节。
-      : wholeSections.map((x) => '\n【' + stanceLabel(x.heading) + '】' + x.text.slice(0, (gate.historyRewrite && /历史/.test(x.heading)) ? 9999 : STANCE_CHUNK_MAX));
+  // [compact-budget] 精简档只在超长输入启用，明确买的是字数：仍保通用方法与命中的专项块（严重题保底线），
+  // 不再另铺一整段性别附则。上一版附则加入后精简样例从 ~800 涨到 947/850，违背该档位承诺。
+  const genderCore = isDefault && axisGender && !data.compact ? (wantFull ? STANCE_GENDER_CORE : STANCE_GENDER_CORE_LITE) : '';
+  const blocks = [];
+  if (whole) blocks.push('\n【人民坐标】' + whole.text);
+  if (chunkList.length) for (const c of chunkList) blocks.push('\n【' + c.label + '】' + c.text);
+  if (!whole && !chunkList.length) {
+    for (const x of wholeSections) blocks.push('\n【' + stanceLabel(x.heading) + '】' + x.text.slice(0, (gate.historyRewrite && /历史/.test(x.heading)) ? 9999 : STANCE_CHUNK_MAX));
+  }
   const parts = [];
   if (core) parts.push(core);
+  if (genderCore) parts.push(genderCore);
   if (blocks.length) parts.push('【相关立场】' + blocks.join(''));
   const text = parts.join('\n');
-  if (STANCE_DEBUG) console.log('[stance] inject', text.length, 'level=' + level, 'core=' + (core === STANCE_CORE ? 'full' : core ? 'lite' : '-'), 'blocks=' + blocks.length);
+  const chunkLabels = chunkList.map((c) => c.label);
+  const coverage = {
+    method: Boolean(core),
+    gender: Boolean(genderCore) || chunkList.some((c) => STANCE_GENDER_ONLY_LABELS.has(c.label)),
+    people: Boolean(whole) || chunkList.some((c) => STANCE_PEOPLE_ONLY_LABELS.has(c.label)),
+    dilemma: axisDilemma ? Boolean(core) : false,
+  };
+  if (STANCE_DEBUG) console.log('[stance] inject', text.length, 'level=' + level, 'core=' + (core === STANCE_CORE ? 'full' : core ? 'lite' : '-'), 'genderCore=' + (genderCore ? (genderCore === STANCE_GENDER_CORE ? 'full' : 'lite') : '-'), 'domains=' + domains.join(','), 'blocks=' + blocks.length);
   return {
     text,
     plan: {
@@ -1355,8 +1765,15 @@ function computeStance(data) {
       label: _labelMode || '',
       reason: gate.reason,
       core: core === STANCE_CORE ? 'full' : core ? 'lite' : '',
-      sections: whole ? [whole.heading] : chunkList.length ? [...new Set(chunkList.map((c) => c.heading))] : wholeSections.map((s) => s.heading),
-      chunks: chunkList.map((c) => c.label),
+      genderCore: genderCore ? (genderCore === STANCE_GENDER_CORE ? 'full' : 'lite') : '',
+      domains,
+      coverage,
+      focus: focusLabels.slice(),
+      routes: (gate.atlas?.matched || []).slice(),
+      consult: Boolean(gate.consult),
+      sections: [...new Set([...(whole ? [whole.heading] : []), ...chunkList.map((c) => c.heading), ...(!whole && !chunkList.length ? wholeSections.map((s) => s.heading) : [])])],
+      chunks: chunkLabels,
+      evidence: chunkList.map((c) => ({ label: c.label, preview: c.text.slice(0, 36) })),
       bestCos: bestCos === null ? null : Number(bestCos.toFixed(3)),
       chars: text.length,
     },
@@ -1512,6 +1929,8 @@ export function stanceLabelGate(text) {
 }
 export function stanceLabelText(data) {
   if (!data?.switches?.stance) return '';
+  // [stance-v2] 四态/短头/打法已经并入 stancePromptText 的同一次规划，不能在这里再发第二遍。
+  if (STANCE_V2_ACTIVE && readStance().id === DEFAULT_STANCE_ID) return '';
   const mode = resolveLabelMode(data);
   if (!mode) return '';
   if (mode === 'correct') return PROMPT_CORRECT;
@@ -2734,6 +3153,13 @@ export function humanText(data) {
 
 // [plain] 只在这轮真有注入时才要求「说得像人」，没注入就别多嘴。
 export function plainText(data) {
+  // [stance-v2] v2 brief 已自带本次任务的短回应契约；命中时不再重复追加旧的123字通用表达段。
+  // 不依赖宿主先调用 stance 再调用 plain：若还没有算过，就主动求一次缓存计划，再决定是否让路。
+  if (STANCE_V2_ACTIVE && readStance().id === DEFAULT_STANCE_ID && data?.switches?.stance) {
+    if (!data.__stancePlan) { try { stancePromptText(data); } catch {} }
+    if (data.__stanceV2Applied) return '';
+  }
+  if (data?.__stanceV2Applied) return '';
   if (!data || typeof data !== 'object') return '';
   let hasStance = false;
   try { hasStance = Boolean(stancePromptText(data)); } catch (e) { warnOnce('stance-text', '立场段落生成失败', e); }

@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     const API = '/api/anti-distortion';
     const PAGE = 30;
     const PRAISE_PAGE = 40;
-    const PLUGIN_VERSION = '1.5.4';
+    const PLUGIN_VERSION = '1.6.0';
     const RELEASE_URL = 'https://github.com/nerveXiXi/deepseek-';
 
     // [render-opt] 轮询和切页时，接口返回的对象每次都是新引用，React 无法判断内容有没有变，
