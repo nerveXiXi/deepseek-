@@ -2925,12 +2925,21 @@ function sameHostOrigin(ctx, req) {
   } catch { return true; }
 }
 
-function pluginWindowWrite(ctx, req) {
+function pluginWindowWrite(ctx, req, peer) {
   try {
+    // [peer-gate] DSH的WebServer已按路由策略验证凭据，并把认证后的Peer作为
+    // handler第三个参数传入。宿主的admit(req)只适用于网络请求事实对象；
+    // 拿它再次验证已经准入的原始IncomingMessage会被拒绝，表现为启用页
+    // 每个开关都返回403、界面只闪一下又复原。优先使用宿主移交的Peer，
+    // 且只接受未过期的owner；不要把匿名路由或其它主体误当成插件窗口。
+    if (peer !== undefined) return peer?.principal?.kind === 'owner' && !peer.signal?.aborted;
+    // 兼容尚未传Peer的旧宿主；旧版admit仍负责准入。返回主体时也限制owner。
     const connection = ctx.get?.('connection');
     if (!connection || typeof connection.admit !== 'function') return false;
     const admission = connection.admit(req);
-    return Boolean(admission) && !('rejection' in admission);
+    if (!admission || 'rejection' in admission) return false;
+    if (admission.principal && admission.principal.kind !== 'owner') return false;
+    return !admission.signal?.aborted;
   } catch { return false; }
 }
 
@@ -3272,11 +3281,11 @@ export function apply(ctx) {
   return ctx.webServer.register({
     kind: 'prefix',
     path: '/api/anti-distortion',
-    async handler(req, res) {
+    async handler(req, res, peer) {
       if (!sameHostOrigin(ctx, req)) return sendJson(res, 403, { ok: false, error: '只允许本机同源访问' });
       const url = new URL(req.url ?? '/', 'http://localhost');
       const route = url.pathname.replace(/^\/api\/anti-distortion/, '') || '/';
-      if (req.method !== 'GET' && req.method !== 'HEAD' && !pluginWindowWrite(ctx, req)) {
+      if (req.method !== 'GET' && req.method !== 'HEAD' && !pluginWindowWrite(ctx, req, peer)) {
         return sendJson(res, 403, { ok: false, error: '只允许插件窗口写入：外部 API、脚本和其它插件均为只读' });
       }
       try {
@@ -3577,6 +3586,7 @@ export const __test = {
   stanceObjectify,
   stanceTopicGate,
   sameHostOrigin,
+  pluginWindowWrite,
   hostInfo,
   stancePromptText,
   praiseText,

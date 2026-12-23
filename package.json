@@ -1,6 +1,6 @@
 {
   "name": "dsh-anti-distortion-library",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "description": "本地抗曲解库：立场判据 + 词库校准 + 夸赞词。只提供判断依据，不含人格或说话方式设定。",
   "type": "module",
@@ -28,6 +28,8 @@
     "data/bridge-runtime.json",
     "tools/rebuild-stance-vectors.mjs",
     "tools/self-check.mjs",
+    "tools/ui-switch-lock-check.mjs",
+    "tools/owner-route-check.mjs",
     "tools/stance-v2-self-check.mjs",
     "tools/optimize-check.mjs",
     "tools/stance-token-report.mjs",
@@ -36,6 +38,9 @@
     "tools/topic-gate-cases.mjs",
     "tools/topic-gate-holdout.mjs",
     "README.md",
+    "CHANGELOG-1.6.1.txt",
+    "升级简报-1.6.1.txt",
+    "安装与优化指南-1.6.1.txt",
     "CHANGELOG-1.6.0.txt",
     "升级简报-1.6.0.txt",
     "安装与优化指南-1.6.0.txt"

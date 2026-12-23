@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     const API = '/api/anti-distortion';
     const PAGE = 30;
     const PRAISE_PAGE = 40;
-    const PLUGIN_VERSION = '1.6.0';
+    const PLUGIN_VERSION = '1.6.1';
     const RELEASE_URL = 'https://github.com/nerveXiXi/deepseek-';
 
     // [render-opt] 轮询和切页时，接口返回的对象每次都是新引用，React 无法判断内容有没有变，
@@ -86,6 +86,13 @@ window.__ModuleLoader__.load({
       '.adl-list-head{display:flex;align-items:center;justify-content:space-between;padding:4px 2px 7px;font-size:11.5px;opacity:.8}',
       '.adl-list-head .adl-count{font-size:10.5px;opacity:.65}',
       '.adl-scope-summary{font-size:11px;opacity:.6;padding:2px 2px 7px}',
+      // [feedback-stable] 预留一行保存状态的高度，空→“正在保存”→“成功/失败”不把整张列表上下顶。
+      // 配色走DSH公开主题token；明暗主题下正文都用高对比label-primary，不靠红绿颜色单独表意。
+      '.adl-scope-feedback{box-sizing:border-box;min-height:36px;margin:0 0 8px;padding:8px 10px;border:1px solid transparent;border-radius:8px;font-size:12px;line-height:18px}',
+      '.adl-scope-feedback:not(:empty){position:sticky;top:6px;z-index:8;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-overlay);border-color:var(--dsw-alias-border-l2);box-shadow:0 4px 14px rgba(0,0,0,.22)}',
+      '.adl-scope-feedback.ok:not(:empty){border-color:var(--dsw-alias-state-success-primary);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 14%,var(--dsw-alias-bg-overlay))}',
+      '.adl-scope-feedback.busy:not(:empty){border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-overlay)}',
+      '.adl-scope-feedback.err:not(:empty){border-color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 14%,var(--dsw-alias-bg-overlay))}',
       '.adl-list{border:1px solid rgba(127,127,127,.22);border-radius:10px;overflow:hidden;max-height:52vh;overflow-y:auto}',
       '.adl-row{display:flex;flex-direction:column;gap:2px;padding:9px 11px;border-bottom:1px solid rgba(127,127,127,.14);cursor:pointer}',
       '.adl-row:last-child{border-bottom:none}',
@@ -131,11 +138,12 @@ window.__ModuleLoader__.load({
       '.adl-form-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}',
       '.adl-switches{display:flex;gap:14px;flex-wrap:wrap;align-items:center;padding:8px 10px;border-radius:9px;border:1px solid rgba(127,127,127,.2);background:rgba(127,127,127,.04);font-size:12px}',
       '.adl-scope-panel{border:1px solid rgba(127,127,127,.2);border-radius:10px;overflow:hidden;background:rgba(127,127,127,.03)}',
-      '.adl-scope-head,.adl-session-row{display:grid;grid-template-columns:minmax(220px,1fr) repeat(3,96px);gap:6px;align-items:center;padding:7px 10px}',
+      '.adl-scope-head,.adl-session-row{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,72px);gap:6px;align-items:center;padding:7px 10px}',
       '.adl-scope-head{font-size:11.5px;opacity:.6;border-bottom:1px solid rgba(127,127,127,.2);font-weight:600}',
       '.adl-workspace{border-bottom:1px solid rgba(127,127,127,.14)}',
       '.adl-workspace:last-child{border-bottom:none}',
-      '.adl-workspace-head{display:grid;grid-template-columns:minmax(220px,1fr) repeat(3,96px);align-items:center;gap:6px;padding:7px 10px;font-size:12px;font-weight:600;cursor:pointer;background:rgba(127,127,127,.05)}',
+      '.adl-workspace-head{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,72px);align-items:center;gap:6px;padding:7px 10px;font-size:12px;font-weight:600;cursor:pointer;background:rgba(127,127,127,.05)}',
+      '.adl-workspace-head>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.adl-mini-toggle.mixed{border-color:rgba(230,180,80,.55);background:rgba(230,180,80,.13)}',
       '.adl-square-toggle{width:22px;height:22px;padding:0;border-radius:5px;border:1px solid rgba(127,127,127,.45);background:transparent;cursor:pointer;justify-self:center;vertical-align:middle}',
       '.adl-square-toggle:hover{border-color:rgba(120,170,255,.8)}',
@@ -144,14 +152,17 @@ window.__ModuleLoader__.load({
       '.adl-square-toggle:disabled{opacity:.35;cursor:default}',
       '.adl-scope-msg{padding:6px 10px;font-size:11.5px;opacity:.75;border-top:1px solid rgba(127,127,127,.12)}',
       '.adl-session-row{border-top:1px solid rgba(127,127,127,.1);font-size:12px}',
-      '.adl-session-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:6px}',
-      '.adl-lock{width:24px;height:24px;padding:0;border:1px solid rgba(255,255,255,.14);border-radius:7px;background:rgba(255,255,255,.03);color:#8d96a0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;opacity:.6}',
-      '.adl-lock.locked{opacity:1;color:#e6b450;border-color:rgba(230,180,80,.65);background:rgba(230,180,80,.16)}',
-      '.adl-lock:disabled{opacity:.3;cursor:default}',
+      '.adl-session-main{min-width:0}',
+      '.adl-session-title{font-weight:600;min-width:0;display:flex;align-items:center;gap:6px}',
+      '.adl-session-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      // [lock-visible] 未锁用明暗主题的次要正文色描边+画图标（浅底5.8:1、深底更高）；
+      // 已锁是实心警示金+深色图标（约8.6:1），另加高对比外框，不再靠 .6透明度的小灰图标。
+      '.adl-lock{flex:0 0 28px;width:28px;height:28px;padding:0;border:1px solid var(--dsw-alias-label-secondary);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}',
+      '.adl-lock:hover{border-color:var(--dsw-alias-label-primary);color:var(--dsw-alias-label-primary)}',
+      '.adl-lock.locked{color:#1a1305;border-color:var(--dsw-alias-label-primary);background:var(--dsw-alias-state-warn-primary)}',
+      '.adl-lock:disabled{opacity:.4;cursor:default}',
       '.adl-lock:focus-visible,.adl-btn:focus-visible,.adl-tab:focus-visible,.adl-square-toggle:focus-visible{outline:2px solid rgba(120,170,255,.85);outline-offset:2px}',
-      '.adl-lock:hover{opacity:1}',
       '.adl-session-row.locked{background:rgba(230,180,80,.045);box-shadow:inset 3px 0 0 rgba(230,180,80,.55)}',
-      '.adl-lock:hover{opacity:1}',
       '.adl-session-id{font-size:10.5px;opacity:.45;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.adl-mini-toggle{padding:5px 7px;border-radius:7px;border:1px solid rgba(255,110,110,.38);background:rgba(255,110,110,.08);color:inherit;font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}',
       '.adl-mini-toggle.on{border-color:rgba(103,199,176,.55);background:rgba(103,199,176,.14)}',
@@ -241,7 +252,7 @@ window.__ModuleLoader__.load({
     }
 
     function LockIcon({ locked }) {
-  return h('svg', { viewBox: '0 0 20 20', width: 14, height: 14, 'aria-hidden': 'true' },
+  return h('svg', { viewBox: '0 0 20 20', width: 16, height: 16, 'aria-hidden': 'true' },
     h('rect', { x: 4, y: 9, width: 12, height: 8, rx: 2, fill: 'currentColor' }),
     h('path', { d: locked ? 'M6 9V6a4 4 0 0 1 8 0v3' : 'M6 9V6a4 4 0 0 1 7-2.6', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }),
   );
@@ -394,6 +405,7 @@ function ToggleSquare(props) {
       const [locks, setLocks] = useState({});
       const [sessionFilter, setSessionFilter] = useState('');
       const listSeq = useRef(0);
+      const scopeWriteRef = useRef(false);   // [scope-serial] 同步闸：state更新前的快速连点也不能并发改开关/锁定
       const lastListKey = useRef('');   // [render-opt] 同一个搜索条件只打一次接口，来回切页不重复请求
       const titleAsked = useRef(new Set());
       const detailSeq = useRef(0);
@@ -663,9 +675,21 @@ function ToggleSquare(props) {
         return { ...globalSwitches, ...(sessionSwitches[id] || {}) };
       }
 
-      async function persistSwitches(scopeValue, sessionId, next, extra) {
+      function beginScopeWrite(notice) {
+        if (scopeWriteRef.current) return false;
+        scopeWriteRef.current = true;
         setSwitchBusy(true);
-        setSwitchMsg('');
+        setSwitchMsg(notice || '正在保存…');
+        return true;
+      }
+
+      function endScopeWrite() {
+        scopeWriteRef.current = false;
+        setSwitchBusy(false);
+      }
+
+      async function persistSwitches(scopeValue, sessionId, next, extra) {
+        if (!beginScopeWrite()) return;
         try {
           const d = await postSwitch({ scope: scopeValue, sessionId: sessionId || '', switches: next, ...(extra || {}) });
           setGlobalSwitches(d.global || d.switches || globalSwitches);
@@ -674,7 +698,7 @@ function ToggleSquare(props) {
         } catch (e) {
           setSwitchMsg('切换失败：' + e.message);
           await loadSwitchDoc();
-        } finally { setSwitchBusy(false); }
+        } finally { endScopeWrite(); }
       }
 
       function allSessions() {
@@ -703,6 +727,7 @@ function ToggleSquare(props) {
       // 批量改走 toggleWorkspaceOption 的 workspaceOption 一次请求。
 
       async function toggleOptionMaster(option) {
+        if (!beginScopeWrite()) return;
         const state = optionMasterState(option);
         const value = state !== 'on';
         const rows = allSessions();
@@ -714,8 +739,6 @@ function ToggleSquare(props) {
           for (const id of ids) next[id] = { ...effectiveFor(id), [option]: value };
           return next;
         });
-        setSwitchBusy(true);
-        setSwitchMsg('');
         try {
           const d = await postSwitch({ scope: 'option', option, value });
           if (d.global) setGlobalSwitches(d.global);
@@ -724,10 +747,11 @@ function ToggleSquare(props) {
         } catch (e) {
           setSwitchMsg('切换失败：' + e.message);
           await loadSwitchDoc();
-        } finally { setSwitchBusy(false); }
+        } finally { endScopeWrite(); }
       }
 
       async function toggleWorkspaceOption(w, option) {
+        if (!beginScopeWrite()) return;
         const state = workspaceOptionState(w, option);
         const value = state !== 'on';
         const allIds = (w.allSessions || w.sessions || []).map((s) => s.id);
@@ -737,8 +761,6 @@ function ToggleSquare(props) {
           for (const id of ids) next[id] = { ...effectiveFor(id), [option]: value };
           return next;
         });
-        setSwitchBusy(true);
-        setSwitchMsg('');
         try {
           const d = await postSwitch({ scope: 'workspaceOption', sessionIds: allIds, option, value });
           if (d.global) setGlobalSwitches(d.global);
@@ -747,10 +769,11 @@ function ToggleSquare(props) {
         } catch (e) {
           setSwitchMsg('切换失败：' + e.message);
           await loadSwitchDoc();
-        } finally { setSwitchBusy(false); }
+        } finally { endScopeWrite(); }
       }
 
       async function toggleSession(id, key) {
+        if (scopeWriteRef.current) return;
         const current = effectiveFor(id);
         const next = { ...current, [key]: !current[key] };
         setSessionSwitches((prev) => ({ ...prev, [id]: next }));
@@ -758,6 +781,7 @@ function ToggleSquare(props) {
       }
 
       async function setAll(on) {
+        if (scopeWriteRef.current) return;
         const next = { stance: on, library: on, praise: on };
         setGlobalSwitches(next);
         setSessionSwitches((prev) => {
@@ -772,6 +796,7 @@ function ToggleSquare(props) {
       }
 
       async function toggleLock(id) {
+        if (!beginScopeWrite('正在保存锁定状态…')) return;
         const value = !locks[id];
         setLocks((prev) => ({ ...prev, [id]: value }));
         try {
@@ -780,9 +805,9 @@ function ToggleSquare(props) {
           if (d.sessions) setSessionSwitches(d.sessions);
           setSwitchMsg(value ? '已锁定：批量开关不会再改这个会话' : '已解锁');
         } catch (e) {
-          setLocks((prev) => ({ ...prev, [id]: !value }));
           setSwitchMsg('锁定切换失败：' + e.message);
-        }
+          await loadSwitchDoc();
+        } finally { endScopeWrite(); }
       }
 
       async function runDebug() {
@@ -914,6 +939,8 @@ function ToggleSquare(props) {
         }).filter((w) => w.sessions.length || String(w.title || '').toLowerCase().includes(q));
       }, [workspaces, sessionFilter]);
       const switchDefs = [['stance', '立场'], ['library', '抗曲解总库'], ['praise', '夸赞词库']];
+      // [feedback-kind] 红只给真失败，等待保存用中性提示；空串不占视觉但保留一行高度防跳。
+      const switchClass = switchMsg.includes('失败') ? ' err' : switchMsg.startsWith('正在保存') ? ' busy' : switchMsg ? ' ok' : '';
 
 
       return h('div', { className: 'adl-root' },
@@ -932,6 +959,7 @@ function ToggleSquare(props) {
             h('input', { className: 'adl-input', value: sessionFilter, placeholder: '筛选工作区/会话标题或 ID', onChange: (e) => setSessionFilter(e.target.value) }),
           ),
           h('div', { className: 'adl-scope-summary' }, `${filteredWorkspaces.length} 个工作区 · ${filteredWorkspaces.reduce((n, w) => n + (w.sessions || []).length, 0)} 个会话 · ${Object.keys(locks).filter((id) => locks[id]).length} 个锁定`),
+          h('div', { className: 'adl-scope-feedback' + switchClass, role: 'status', 'aria-live': 'polite' }, switchMsg || ''),
           h('div', { className: 'adl-scope-panel' },
           h('div', { className: 'adl-scope-head' },
             h('div', null, '工作区 / 会话'),
@@ -967,15 +995,16 @@ function ToggleSquare(props) {
               open ? w.sessions.map((s) => {
                 const eff = effectiveFor(s.id);
                 return h('div', { key: s.id, className: 'adl-session-row' + (locks[s.id] ? ' locked' : '') },
-                  h('div', null,
+                  h('div', { className: 'adl-session-main' },
                     h('div', { className: 'adl-session-title' },
-                      h('span', null, s.title || s.id),
+                      h('span', { className: 'adl-session-name', title: s.title || s.id }, s.title || s.id),
                       h('button', {
                         type: 'button', className: 'adl-lock' + (locks[s.id] ? ' locked' : ''),
                         disabled: switchBusy,
                         onClick: () => toggleLock(s.id),
-                        title: locks[s.id] ? '已锁定：批量开关跳过本会话' : '锁定本会话，防止被批量开关覆盖',
-                        'aria-label': locks[s.id] ? '已锁定' : '未锁定',
+                        title: locks[s.id] ? '已锁定：批量开关跳过本会话；点击解锁' : '未锁定：点击锁定，防止被批量开关覆盖',
+                        // [lock-a11y] 动作+会话名作为稳定可访问名称；状态另由 aria-pressed 表达，读屏能分辨44行。
+                        'aria-label': '锁定会话：' + (s.title || s.id),
                         'aria-pressed': locks[s.id] ? 'true' : 'false',
                       }, h(LockIcon, { locked: !!locks[s.id] })),
                     ),
@@ -1004,7 +1033,6 @@ function ToggleSquare(props) {
             // [no-future] 只开现有会话，不改 global，新建会话仍默认关。
             h('button', { className: 'adl-btn', disabled: switchBusy, title: '只影响当前已有会话，不会让以后的新会话默认开启', onClick: () => setAll(true) }, '全部开启（仅现有会话）'),
             h('button', { className: 'adl-btn', disabled: switchBusy, onClick: () => setAll(false) }, '全部取消'),
-            switchMsg ? h('span', { className: 'adl-switch-msg' }, switchMsg) : null,
           ),
         ),
       ) : null,
