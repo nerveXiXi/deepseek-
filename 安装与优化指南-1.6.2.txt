@@ -1,0 +1,92 @@
+抗曲解库 1.6.2 安装、验证与优化指南
+================================================================
+一、包与兼容
+----------------------------------------------------------------
+- 发布包顶层目录 dsh-anti-distortion-library-1.6.2/，与 1.6.1 同构：
+  插件源码、client、package/exports、locale/icon、纯净 data 白名单、
+  tools 回归脚本、README 与 1.6.0/1.6.1/1.6.2 文档。
+- 运行要求 Node >=20 与支持插件设置的 DSH 桌面；内核 stance-v2 1.6.0
+  与 1.6.1 相同。修复在插件 index.js 及其随包维护工具，不是改模型话术。
+- ZIP 不含用户 switch-state.json、library-store.json、日志、_audit、
+  _backup、.bak 或本机临时产物；也不含 SurfCore 的大型桥接测试脚本。
+
+二、安装或升级
+----------------------------------------------------------------
+1. 先备份当前插件目录和需要保留的自建词库/开关（通常由原目录升级即可，
+   不要用压缩包内 data 覆盖运行中的用户 state）。
+2. 完全退出 DSH 桌面主程序。仅关设置窗口、刷新页面或切页签，不会替换
+   宿主进程已加载的插件模块。
+3. 用 DSH 的插件安装入口选择 1.6.2 ZIP，或解压到既有插件目录并按原
+   宿主安装流程替换；保留自己的 data/switch-state.json 等用户数据。
+4. 重开 DSH，进入“设置→抗曲解库”，确认当前版本 1.6.2；做一次 ON
+   短问、OFF 全关和真夸赞对照。
+5. QQ/SurfCore 如单独常驻，需受控重载它载入的新插件；本版不改桥接
+   生产源码，不重启桥接不会坏旧行为，但不会自动换成新 index.js。
+
+三、升级后的预期变化
+----------------------------------------------------------------
+- 长 QQ 包装里的短私聊：只按本轮真实人话计长度，不因角色卡/旧快照
+  被误判长会话。
+- 200ms 内紧邻两轮：第二轮只认当前原文，不继承上一轮判断。
+- 三库全关：提示里无 anti-distortion:plain / 【表达】约束；有命中只
+  说明仍在识别，不等于库开着。
+- 同 ID 的 agent 重建：新实例拿到自己的注入；旧实例迟到 disposed
+  不拆掉新实例。
+- live-check 不再需要预先手工设 ADL_DATA_DIR，也不会改安装目录数据。
+
+四、发布后自检（在解压目录运行）
+----------------------------------------------------------------
+   node tools/adl-release-regression.mjs
+预期：ADL release regression: 183 checks passed in 12 cases；exit 0。
+测试自带临时 data 副本；真实来源/开关/即时判断/生命周期都在其中。
+
+   node tools/live-check.mjs
+预期：ALL PASS (15)；exit 0。它自建 adl-live-check-* 副本并在退出时
+清理；安装目录 switch-state.json/library-store.json 的哈希与 mtime 不变。
+
+   node tools/self-check.mjs
+预期：ALL PASS (7)。
+   node tools/stance-v2-self-check.mjs
+预期：ALL PASS 164 · stance-v2 1.6.0 · 73 units（内核未改）。
+   node tools/optimize-check.mjs
+预期：ALL PASS (11/11)。
+   node tools/owner-route-check.mjs
+预期：ALL PASS (4/4)，只操作隔离副本的真实路由。夹具每次在临时目录写
+固定全关状态，不读取真实开关，所以纯解压包（不含用户 state）也能运行。
+   node tools/ui-switch-lock-check.mjs
+预期：ALL PASS (8/8)。
+   node tools/adl-human-source-check.mjs
+预期：ADL human-source regression: 32 checks passed。
+   node tools/topic-gate-eval.mjs
+预期：118/118，100%，正例召回≥2档与负例干净均 100%。
+   node tools/topic-gate-holdout.mjs
+预期：留出命中 20/20 = 100%。
+
+真实宿主契约（需要已安装 @deepseek-ai 模块；默认自动探测，找不到可
+显式给 DSH_NODE_MODULES 指向 @deepseek-ai 目录）：
+   DSH_NODE_MODULES='E:/deepseek/resources/app/dsh/node_modules/@deepseek-ai' \
+     ADL_REQUIRE_DSH=1 node tools/adl-dsh-runtime-check.mjs
+预期：ADL DSH runtime regression: 33 checks passed (real
+Cordis/SystemPrompt, isolated in-memory sessions)；exit 0。缺模块且
+设 ADL_REQUIRE_DSH=1 会 exit 2，避免强制验收假通过。它不创建持久会话。
+
+QQ 侧可选集成证据：SurfCore/scripts/test-adl-e2e-20261230.mjs，运行
+   ADL_HOME_FOR_BRIDGE_TEST=<解压目录> node scripts/test-adl-e2e-20261230.mjs
+预期：ADL bridge E2E: 51 checks passed · ON 3 immediate rounds + OFF。
+此为桥接侧审计脚本，不随插件 ZIP 分发。
+
+五、优化与边界
+----------------------------------------------------------------
+- 本版没有新话术、新立场算法或更多默认输出。保留 OFF 全关零残留、
+  夸赞关闭而总库开启时普通短释义、仅夸赞开时 praise+随附 plain 的既有
+  约定；没有把已证实正确的行为“优化”成别的风格。
+- stance-vectors/stance.md/anti-distortion 正文未重写，无需重跑历史
+  向量重建；任何重建都可能改变用户可见文本，发布验收不自行执行。
+- bridge-runtime.json 由真相源同步，版本改为 1.6.2；它与 bridge.js
+  逻辑无新差异。重载桥接是让运行进程读到新版插件，不是数据库迁移。
+- 回退：恢复上一版插件目录（含 20261230 注入修复的 1.6.1）并重启；
+  用户开关、自建词库和会话数据不需要逆向迁移。不要长期回退到原始
+  1.6.1 的同版旧包，它缺注入修复。
+- 本发布验证没有点击真实 GUI、没有重载/重启正在运行的 DSH 或桥接，
+  没有创建或删除真实持久会话。所有验证为解压副本、内存 Cordis 宿主
+  和桥接夹具。实际升级后请按第二节重开一次并做简短开关对照。

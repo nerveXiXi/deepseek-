@@ -2973,20 +2973,56 @@ const PROMPT_LIBRARY = '【词库·校准】夸赞词没命中才用这个。词
 // [order-first] 顺序反了就成了「理论和理想的机器」：现实→提问→办法→理想，理想永远最后一句。
 const promptDataCache = new Map();
 
-// [perf] 每轮要组 5 段 prompt，每段都走 getPromptData → sessionPromptSource：
-// deriveMessages() 会把整条会话的消息重新拼一遍，历史长的时候一次就是几毫秒 × 5。
-// 同一次构建里内容不会变，给 200ms 的短缓存，跨轮自然失效。
-const sessionSourceCache = new Map();
-const SESSION_SOURCE_TTL = 200;
-
 function sessionPromptSource(ctx, sessionId) {
   const key = String(sessionId || '');
-  const hit = sessionSourceCache.get(key);
-  if (hit && Date.now() - hit.at < SESSION_SOURCE_TTL) return hit.value;
-  const value = computeSessionPromptSource(ctx, sessionId);
-  if (sessionSourceCache.size > 200) sessionSourceCache.clear();
-  sessionSourceCache.set(key, { at: Date.now(), value });
-  return value;
+  // [no-echo-cache] 来源缓存只有 id、没有消息版本。上一轮刚把「贤惠」算完，
+  // 200ms 内同会话来了「你真贤惠」会继续拿到旧原文；即便下面 promptDataCache 的
+  // 签名再严格，也只能校验已经过期的 source。真实 Session.deriveMessages() 是
+  // 增量投影，重取足够轻；不再给人类原文加一层与消息状态脱节的 TTL。
+  return computeSessionPromptSource(ctx, key);
+}
+
+// [host-envelope] QQ 桥接把小鲸鱼的整份角色卡、历史、工具说明和桥接侧
+// 注入都放在同一条 role=user 的外层提示里。官方插件的词库/立场只看「他这轮
+// 实际说了什么」，不能把整份脚手架当用户发言：否则角色卡里的「安全感」一直
+// 命中，桥接已注入的「免费保姆」又被拿来二次匹配，真正问的「贤惠」反而落选。
+// 这里只拆桥接的明确信封；DSH 原生对话/其他客户端仍是原文。
+export function extractHumanInputText(raw) {
+  const original = String(raw || '').trim();
+  if (!original) return '';
+  // [qq-snapshot] reserved2 的当前轮在专属标题后放一行 JSON（messages 才是
+  // 本轮新消息；recent 是旧记录）。只认整行可解析的 JSON，用户正文里伪造
+  // 的同名文字被 JSON.stringify 转义，不能冒充真正的信封。
+  let snapshotText = '';
+  const marker = /(?:^|\r?\n)【本次消息快照】[ \t]*\r?\n/g;
+  for (const m of original.matchAll(marker)) {
+    const from = m.index + m[0].length;
+    const end = original.indexOf('\n', from);
+    const line = original.slice(from, end < 0 ? undefined : end).trim();
+    if (!line.startsWith('{')) continue;
+    try {
+      const doc = JSON.parse(line);
+      if (!Array.isArray(doc?.messages)) continue;
+      const texts = doc.messages.map((x) => x && typeof x === 'object'
+        ? String(x.text ?? x.plain ?? '') : '').map((x) => x.trim()).filter(Boolean);
+      if (texts.length) snapshotText = texts.join('\n');
+    } catch {}
+  }
+  if (snapshotText) return snapshotText;
+  // [qq-batch] 非 reserved2 的旧信封：【新消息】后每行「发送者：正文」，到空行结束。
+  // 只收这一块，不把后面的方向提示/人设当发言。
+  const batch = original.match(/(?:^|\r?\n)【新消息】[ \t]*\r?\n([\s\S]*?)(?:\r?\n[ \t]*\r?\n|$)/);
+  if (batch) {
+    const lines = batch[1].split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+      const at = line.search(/[：:]/);
+      return at > 0 && at <= 32 ? line.slice(at + 1).trim() : line;
+    }).filter(Boolean);
+    if (lines.length) return lines.join('\n');
+  }
+  // Generated role-card/wake envelope with no current human message (e.g. a
+  // proactive reminder): no lexicon or stance target, not the scaffolding.
+  if (original.startsWith('【当前角色】')) return '';
+  return original;
 }
 
 function computeSessionPromptSource(ctx, sessionId) {
@@ -3000,11 +3036,24 @@ function computeSessionPromptSource(ctx, sessionId) {
       const blocks = Array.isArray(message?.content) ? message.content : [];
       let text = '';
       for (const b of blocks) if (b && b.type === 'text') text += String(b.text || '');
-      chars += text.length;
-      if (message?.role === 'user' && text.trim()) {
+      // [human-source] 只把真正由人输入的消息当作对话内容。DSH 会把
+      // runtime-context / ptc-mode / compact-checkpoint / model-selection /
+      // repeat-tool-reminder 也投影成 role=user；它们不是用户说的话。以前把
+      // 上一轮 runtime-context 快照当「最新用户消息」，插件就读到上一轮自己
+      // 注入的「安全感」词条，再把同一段当成新输入，形成永远不复位的回声；
+      // 真正的 QQ 消息反而从未参与词库/立场命中。旧宿主若没有 source 字段，
+      // 保留兼容，不凭正文猜。
+      // [human-size] 长度也只算真正入窗的人话。QQ wrapper 的整份角色卡/旧快照
+      // 动辄几万字：若在拆信封前先加总，一个十个字的私聊也会被误判成长会话，
+      // compact=true 却 chatty=false，短问的校准与夸赞档位都跟着选错。
+      // 原生 DSH 仍是所有入窗人话累计；不把模型/工具输出、合成提醒计入。
+      if (message?.role === 'user' && (!message.source?.kind || message.source.kind === 'user') && text.trim()) {
         // [chat-prefix] 剥掉 @人 / 回复 xx / Re: 这类平台前缀再入窗口，
         // 否则「@女神」这种名字里的性别字会一路污染到判定。
-        lastUser = stripChatPrefix(text.trim()) || text.trim();
+        const human = extractHumanInputText(text);
+        if (!human) continue;
+        lastUser = stripChatPrefix(human) || human;
+        chars += lastUser.length;
         users.push(lastUser);
       }
     }
@@ -3101,7 +3150,11 @@ function getPromptData(ctx, sessionId) {
   const sig = [switches.stance, switches.library, switches.praise, compact, chatty, source.text, source.recent, source.chars, stance.id, stance.mode, stance.mtime, stance.bytes].join('|');
   const old = promptDataCache.get(sessionId);
   if (old && old.sig === sig) return old.data;
-  const question = /(什么意思|是什么意思|啥意思|是啥意思|怎么理解|如何理解|解释一下|解释下|定义是什么|含义|词义|怎么用|咋用|怎么说|什么梗|啥梗|算什么意思|算不算|算得上|是不是|是否)/.test(source.text);
+  // [ask-vs-praise] 问「你怎么看待/如何评价/怎么看 X」或在谈「X 这个词」
+  // 不是刚被夸 X。以前漏了「这个词/怎么看待/如何评价」，带夸赞标记的
+  // 词（如贤惠）会被送进夸赞通道，让模型把提问当成夸奖来接；本应走
+  // 总库释义校准。只扩充明确的词义/评价问法，不把普通夸赞变提问。
+  const question = /(什么意思|是什么意思|啥意思|是啥意思|怎么理解|如何理解|解释一下|解释下|定义是什么|含义|词义|怎么用|咋用|怎么说|什么梗|啥梗|算什么意思|算不算|算得上|是不是|是否|这个词|这词|怎么看待|如何看待|怎样看待|怎么评价|如何评价|怎样评价|怎么看|如何看|怎样看|什么看法)/.test(source.text);
   const critical = /(枷锁|规训|压迫|剥削|PUA|pua|驯化|矫情|媚男|雌竞|免费保姆|工具人|不是本分|不是义务|父权|物化)/.test(source.text);
   let hits = [];
   try { hits = promptEntries(matchText, { allowNegated: question || critical }).slice(0, compact ? 4 : 8); } catch (e) { warnOnce('prompt-entries', '词库命中计算失败，本轮不给词条', e); }
@@ -3129,6 +3182,8 @@ function libraryText(data) {
   if (data.praiseHits && data.praiseHits.length) return '';
   if (!data.libraryHits.length) return '';
   // [generic] 普通闲聊里的通用词不单独注入释义；问词义/批评/明确议题时保留。
+  // [generic] 普通闲聊里的通用词不单独注入释义；问词义/批评/明确议题时保留。
+  // 夸赞库关闭而总库开启时，praised 词仍按普通词义查询（README 开关语义）。
   const meaningful = data.libraryHits.filter((h) => data.question || data.critical
     || h.praise === true || !STANCE_GENERIC_HIT.has(String(h.term || '')));
   if (!meaningful.length) return '';
@@ -3172,16 +3227,32 @@ export function plainText(data) {
   if (!data || typeof data !== 'object') return '';
   let hasStance = false;
   try { hasStance = Boolean(stancePromptText(data)); } catch (e) { warnOnce('stance-text', '立场段落生成失败', e); }
-  const hasHits = Boolean(data.praiseHits?.length || data.libraryHits?.length);
+  // [plain-off] hits 是识别阶段的候选，不代表所属库开着。以前不看 switches：
+  // 三库全关时词仍会被识别进 libraryHits，导致只漏出 anti-distortion:plain
+  // 这段表达约束。没有启用任何命中通道就不该有反人机感段。
+  const hasHits = Boolean((data.switches?.praise && data.praiseHits?.length)
+    || (data.switches?.library && data.libraryHits?.length));
   if (!hasStance && !hasHits) return '';
   return data.compact ? PROMPT_PLAIN_SHORT : PROMPT_PLAIN;
 }
 
-function installPromptSections(ctx, agent, sections) {
-  if (!agent || !agent.id || sections.has(agent.id)) return;
+function installPromptSections(ctx, agent, sections, owners) {
+  if (!agent || !agent.id) return;
+  const id = String(agent.id);
+  if (sections.has(id)) {
+    // [same-id-recreate] 同一个 agent 的重复 created 是幂等的；但若同名新实例
+    // 在旧实例尚未 disposed 时到来，旧段必须退役并改挂新实例，否则新实例永远
+    // 收不到注入，并在旧实例卸载后一起丢失。对象身份以 owners 记录的为准。
+    if (!owners || owners.get(id) === agent) return;
+  }
   const sp = agent.ctx?.systemPrompt || agent.ctx?.get?.('systemPrompt');
   if (!sp || typeof sp.section !== 'function') return;
-  const id = String(agent.id);
+  if (sections.has(id)) {
+    const disposeOld = sections.get(id);
+    sections.delete(id);
+    owners.delete(id);
+    try { disposeOld?.(); } catch {}
+  }
   const disposers = [];
   // 动态段落优先走 context()（进 runtime context，不破坏系统提示前缀缓存）；
   // 宿主若没有 context()（老版本 systemPrompt 服务），退回 section() 保持原行为。
@@ -3233,21 +3304,33 @@ function installPromptSections(ctx, agent, sections) {
     required: true,
     text: () => { try { return plainText(getPromptData(ctx, id)); } catch { return ''; } },
   }));
-  sections.set(agent.id, () => { for (const d of disposers) { try { d(); } catch {} } });
+  if (owners) owners.set(id, agent);
+  sections.set(id, () => { for (const d of disposers) { try { d(); } catch {} } });
 }
 
 export function apply(ctx) {
   const promptSections = new Map();
   try {
     ctx.effect(() => () => { for (const dispose of promptSections.values()) { try { dispose(); } catch {} } promptSections.clear(); }, 'anti-distortion prompt sections');
-    ctx.on('agent/created', (event) => { try { installPromptSections(ctx, event?.agent, promptSections); } catch {} });
+    // agent.id (string) → 本插件当前为其安装段落的 agent 对象。必须用 Map 而非
+    // WeakMap：字符串不能作 WeakMap 键，且这里要按 id 识别迟到的 disposed。
+    // 条目在替换/卸载时同步删除，不会无限积累。
+    const promptSectionOwners = new Map();
+    ctx.on('agent/created', (event) => { try { installPromptSections(ctx, event?.agent, promptSections, promptSectionOwners); } catch {} });
     // [lifecycle] agent 被回收后如果不摘掉注册，sections 里会留一条永久失效的引用：
     // 同一个 id 重建新 agent 时 installPromptSections 看到 sections.has(id) 直接返回，
     // 新 agent 于是永远拿不到注入，只有重启 DSH 才能恢复。
     ctx.on('agent/disposed', (event) => {
       try {
-        const id = String(event?.agent?.id || '');
+        const agent = event?.agent;
+        const id = String(agent?.id || '');
         if (!id) return;
+        // [dispose-ident] 旧 agent 迟到的 disposed 不得注销同 ID 新 agent 的段落。
+        // 真实宿主按对象身份发事件；升级中旧实例与重建实例可能共用 id，核对
+        // 当前安装归属，而不是只凭字符串 id 删除。旧路径没记 owner 时保持原行为。
+        const owned = promptSectionOwners.get(id);
+        if (owned !== undefined && owned !== agent) return;
+        promptSectionOwners.delete(id);
         const dispose = promptSections.get(id);
         promptSections.delete(id);
         if (dispose) dispose();
@@ -3262,7 +3345,7 @@ export function apply(ctx) {
       } catch {}
     });
     const agents = ctx.get?.('agents');
-    for (const agent of agents?.list?.() || []) { try { installPromptSections(ctx, agent, promptSections); } catch {} }
+    for (const agent of agents?.list?.() || []) { try { installPromptSections(ctx, agent, promptSections, promptSectionOwners); } catch {} }
     void ensureStanceVectors().catch(() => {});
     // [warm] 语义搜索第一次点开时才读 3.2MB 向量 + 反量化，会有明显卡顿；
     // 启动后异步预热一次，把这段开销挪到空闲时间。
@@ -3592,4 +3675,6 @@ export const __test = {
   praiseText,
   libraryText,
   promptEntries,
+  getPromptData,
+  computeSessionPromptSource,
 };

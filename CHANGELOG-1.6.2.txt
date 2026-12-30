@@ -1,0 +1,107 @@
+抗曲解库 1.6.2（发布回归与隔离修复）
+================================================================
+发布类型：缺陷修复，基线 1.6.1（含 20261230 同版修复重打包）。
+立场内核 stance-v2.mjs 未改，SHA-256 仍为
+5da15f6ecbcda63d7fc3941b07b707c6853bdb1ac64a5d49638181e7b7c6dbd4
+不改立场/词库正文、v2 路由、三库开关语义或启用页交互；不改用户开关。
+本版修的是长包装长度误判、原文短缓存串轮、全关残留表达约束、同 ID
+注册生命周期，以及随包自检工具会写真实数据的隔离缺陷。
+
+一、实际发现并修复的问题
+----------------------------------------------------------------
+A. [human-size] QQ 长信封让短私聊被误判成长会话
+   旧代码在过滤来源、拆 QQ 信封之前就 chars += text.length。角色卡、
+   runtime-context、旧快照等动辄几万字，全被当作本轮人话长度；一条很短
+   的私聊也可能 chars 很大而 small/连聊档位选错，出现 compact=true、
+   chatty=false 的错配，影响即时立场/词库/夸赞选择。
+   现在只累计 role=user 且来源为真实用户（或旧宿主无 source）的正文，
+   先拆出本轮人类输入，再累计拆信后的 lastUser 长度。原生宿主多条
+   真实人话仍累计；助手、tool、运行时回声和桥接合成提醒不算。
+
+B. [no-echo-cache] 紧邻下一轮可能拿到上一轮原文
+   旧 sessionSourceCache 只按会话 id 存 200ms，没有消息版本。上一轮刚
+   算完“贤惠”，紧接着的真夸赞“你真贤惠，真漂亮”会在窗口内复用旧
+   source；后续 promptDataCache 即使校验签名，也只能校验过期来源。
+   已删除该层 TTL，每次都从当前 ctx 取会话原文；保留 promptDataCache
+   自身签名校验和写开关清缓存。真宿主紧邻两轮与桥接真 deliverPrompt
+   包装均验证第二轮只认新正文，不读旧助手假夸赞。
+
+C. [plain-off] 三库全关仍漏出 anti-distortion:plain 表达约束
+   识别阶段会把候选放进 praiseHits/libraryHits，但 plainText 旧 hasHits
+   只看 hits 非空，不看所属开关是否启用。三库全关时候选仍会被识别，
+   结果多出“【表达】…”反人机感约束段。
+   现在 plain 只随“已启用且有命中”的库出现：仅总库开→库校准（及按需
+   附带 plain）；仅夸赞开→夸赞及随附 plain；OFF/全关→零 anti 段。
+   OFF 下仍保留识别结果供内部诊断，但不出任何表达约束。
+   注：夸赞关闭、总库开启时真夸词按普通词义给短释义是 README 明定的
+   开关语义，不是缺陷，本版保持原样。
+
+D. [dispose-ident][same-id-recreate] 同 ID 重建丢注入、迟到事件误拆
+   旧实现按字符串 agent.id 管理段落；同 ID 新实例先到时因 sections
+   已存在被直接跳过，旧实例迟到的 disposed 又把新实例的段落全注销。
+   现在 apply 用 promptSectionOwners（Map，不能是字符串键的 WeakMap）
+   记录当前段落归属的 agent 对象：同实例重复 created/idempotent；
+   有效的新同 ID 实例先到会先退役旧段再接管；只有当前 owner 的
+   disposed 才卸载，旧 a1/a2 的迟到事件不拆 a3；同 ID 的坏注册也不会
+   拆掉仍有效的旧实例；替换/卸载同步清 owner，不积累临时对象。
+
+E. [live-check-isolated] 随包活接口自检默认写真实 data
+   旧 tools/live-check.mjs 注释要求调用者先设 ADL_DATA_DIR，但脚本
+   不会自建副本；直接运行时它的保存测试词、删除、加锁和批量开关
+   全写进安装目录真实 data。发布验证中核对文件哈希/时间戳发现此问题；
+   已用写前自动备份字节级恢复本次中间运行误写的 switch-state.json
+   （SHA-256 5e717ffd…）与 library-store.json（3d807c27…），并删除
+   本次产生的两个自动备份。现在 live-check 每次 mkdtemp 复制 data、
+   重定向 ADL_DATA_DIR，退出时恢复权限并清理副本。复验 ALL PASS (15)，
+   真实文件的字节、权限、mtime 均未变，%TEMP% 无残留。
+
+F. [owner-route-hermetic] 路由自检依赖真实状态，纯解压包不能独立运行
+   旧 owner-route-check 从 SRC/data/switch-state.json 复制夹具，但该文件
+   按隐私/白名单不进 ZIP，解压包直接运行 ENOENT；在源码树运行时又依赖
+   用户全局 stance 恰好为关，否则前提断言失败。现在每次在临时目录写
+   固定全关夹具，不读取真实开关，不改产品路由/权限算法。解压候选复跑
+   ALL PASS (4/4)。首次打包还发现生成清单漏了根 package.json；已修
+   打包脚本并重新生成、从全新目录验证解压包 42 文件自包含后才验收。
+
+二、新增与保留的回归资产
+----------------------------------------------------------------
+- tools/adl-release-regression.mjs（随包）：仅 Node 内置模块；12 组
+  183 项断言，覆盖真实 QQ 信封/合成来源、即时判定与原文不冻结、
+  三库独立及八种开关组合含 plain 零泄漏、字面量词条与坏 JSON 降级、
+  旧宿主/注册生命周期。所有写入只在 mkdtemp 副本。
+- tools/adl-dsh-runtime-check.mjs（随包）：加载目标机已装 DSH 的真实
+  Cordis/SystemPrompt/dsh-llm/dsh-scope 模块，在内存隔离会话中真
+  assemble/render。33 项：ON/OFF、紧邻轮巨大 runtime echo+旧助手文本
+  不串、夸赞/词义分流、热改开关、坏 JSON 降级与恢复、自定义字面量
+  保留。不创建持久 Session；缺 DSH 默认 SKIP，ADL_REQUIRE_DSH=1 缺件
+  则非零，适合发布验收强制启用。
+- SurfCore/scripts/test-adl-e2e-20261230.mjs（桥接审计脚本，不进插件
+  ZIP）：51 项，走正式 bridgeHarness.deliverPrompt，真包装约 10–12KB；
+  ON 三紧邻轮+OFF，核对本轮快照、真实来源、长度、即时判定和新词义。
+
+三、边界与旁证
+----------------------------------------------------------------
+- 插件历史自检全部通过（最终候选解压后重跑数字见同目录验收记录）：
+  self-check 7；stance-v2 164（stance-v2 1.6.0，73 units）；optimize
+  11/11；owner-route 4/4；ui-switch-lock 8/8；human-source 32；
+  live-check 15；topic-gate-eval 118/118（正例召回≥2档与负例干净均
+  100%）；topic-gate-holdout 20/20（100%）。
+- SurfCore 生产源码本版未改：src/bridge.js SHA-256 仍 33825c9a…，
+  src/stance-v2.mjs 仍 5da15f6e…；只修正三个旧审计脚本中落后于现行
+  生产设计的断言，不改生产来迎合测试。human-turn-boundary 9/9、
+  partner-boundary 13/13：边界调用次数 regex 去掉源码已无的分号；
+  state-context-audit ALL PASS (13)：旧 desire 标题改为现行动态底色
+  证据，高有效疲劳且无冲突的普通轮按 conduct.js 的 v2 规则由
+  fatigueLine 负责喊累、conduct 静默，不再要求旧的【此刻·联动】；
+  成人轮仍有“不是拒写开关/照融合详规”，仍逐项排除停写、短说、
+  超预算压力标记。另复核 conflict-fusion 9、effect-first-precedence 9、
+  persona-conflict-token 10、content-dedupe 4、prompt-efficiency 23、
+  settings-coherence 8、桥接 runtime-injection 2/2，均退出 0。
+- 数据：stance-v2、stance-vectors、正文未重写；data/bridge-runtime.json
+  按真相源重生成，只更新版本 1.6.1→1.6.2 及其提取元数据，未改
+  SurfCore 运行进程或生产逻辑。不包含用户 switch-state/library-store
+  到 ZIP。
+- 生效边界：本包只做过解压副本和隔离宿主/桥接夹具验收；没有重启或
+  重载桌面 DSH/SurfCore 运行进程。磁盘已备好 1.6.2，运行中进程仍须
+  完全退出重开/受控重载才加载新代码。未创建真实持久测试会话；已
+  清理本次自有临时副本，未做 git commit/push。

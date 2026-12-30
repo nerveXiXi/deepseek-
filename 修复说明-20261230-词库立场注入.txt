@@ -1,0 +1,92 @@
+抗曲解库 1.6.1 · 2026-12-30 同版修复重打包
+（词库、立场/夸赞没有真正进入小鲸鱼上下文的问题）
+================================================================
+适用压缩包：抗曲解库插件-1.6.1-20261230-注入修复.zip
+目录前缀：dsh-anti-distortion-library-1.6.1/
+旧包“抗曲解库插件-1.6.1.zip”（2026-12-23）没有本修复。仍标1.6.1
+是为了沿用用户当前认知，不升级数据格式；请用新包文件名与SHA-256区分。
+
+一、实际现象与根因
+--------------------------------------------------
+QQ主人问“你怎么看待贤惠这个词”时，桥接日志显示三项开启，模型也恰好
+能说“免费保姆”等词，但入模记录显示只有桥接侧词条片段；没有抗曲解
+总则，没有立场，没有夸赞默认。根因是两条独立链路同时断了。
+
+1. SurfCore桥接：运行时变量放错词法作用域
+   stanceLine / withSlangContext 的读取代码在main作用域，运行时配置、
+   判据正则及 labelModeOf 等helper却被声明在 buildWakePromptV2 函数体
+   内。main里的stanceLine读 STANCE_QQ_OFF 时抛ReferenceError，被catch
+   吞成空串；withSlangContext也因同类异常丢掉总则/夸赞，仅保留原始词条。
+   修复：把整段共享声明搬到main作用域、紧邻buildWakePromptV2；不改词库
+   正文、立场判据、正则算法或开关，只恢复原本就有的可见性。
+   同时扩充“怎么看待/如何看待/怎么看/如何评价…”为明确的词义问法，
+   不让“贤惠”因带夸赞标记被当成真夸赞；真夸赞仍走【夸赞默认】。
+
+2. DSH官方插件：读到自己上一轮注入的冻结回声，且问答分流不完整
+   DSH把插件生成的 runtime-context 也投影成 role=user 的历史消息。
+   旧实现把每个role=user都当用户发言，先读到上一轮注入的安全感/立场，
+   于是每轮重复使用旧内容；真正的QQ短问题被35KB外层包装淹没。
+   修复：只采 source.kind 为 user 或没有source的旧宿主；忽略
+   runtime-context、ptc-mode、repeat-tool-reminder等合成消息。
+   QQ桥接实际用户消息是从【本次消息快照】后整行JSON的 messages 取出
+   本轮正文，不读 recent、角色卡、旧注入或工具说明；兼容旧【新消息】
+   信封；DSH原生短消息不变。没有本轮人类输入的主动提醒不当作提问。
+   question识别补上“这个词/这词/怎么看待/如何看待/如何评价/怎么看”等。
+   修后“怎么看待贤惠这个词”：question=true，critical=false，总库只命中
+   贤惠，走词义校准而非夸赞；“你真贤惠”仍命中夸赞词库，不铺释义。
+
+二、这次具体改了什么
+--------------------------------------------------
+SurfCore（E:/大肥鱼/surfcore）：
+- src/bridge.js：搬回运行时/判据/main作用域；askUse补评价问法。
+- scripts/audit-bridge-harness.mjs：夹具支持env（隔离定向插件数据）并
+  导出只读诊断句柄供回归断言；不改变真实bridge启动。
+- scripts/test-adl-runtime-injection-20261230.mjs：新增桥接隔离回归。
+插件（本目录）：
+- index.js：来源过滤、QQ信封提取、question识别修正、测试导出。
+- tools/adl-human-source-check.mjs：新增32项隔离断言。
+- package.json：files清单加入新工具与本文档；版本仍1.6.1。
+- README/三份1.6.1说明顶部均追加本修复说明。
+未改：stance-v2.mjs、stance-atlas.js、client.js、立场/夸赞/词库数据、
+switch-state.json、用户会话、config.json。stance-v2内核SHA-256仍
+5da15f6ecbcda63d7fc3941b07b707c6853bdb1ac64a5d49638181e7b7c6dbd4。
+
+三、验证结果（2026-12-30）
+--------------------------------------------------
+- 插件新回归：ADL human-source regression: 32 checks passed。
+- 桥接新回归：2/2通过。启用夹具中“怎么看待贤惠这个词”的输出同时有
+  【抗曲解库·第一反应·词义校准源】、贤惠“本义…/后来被用成…”词条、
+  完整【人民立场·触发】（恢复前空，恢复后完整）；夸赞默认测试不误发；
+  独立关闭会话零注入。使用临时复制的数据，不读真实私聊发送测试。
+- 插件原有：self-check 7、ui-switch-lock-check 8/8、owner-route-check
+  4/4、stance-v2-self-check 164、optimize-check 11/11，全通过。
+- 桥接既有调用withSlangContext的九组：conflict-fusion、effect-first、
+  persona-conflict-token、prompt-content-dedupe、prompt-efficiency、
+  settings-coherence六组通过；另三组中两个partner/人类轮边界的半句静态
+  正则、一个动态身体行夹具在“修改前备份”同样失败（A/B取得相同结果），
+  与本次注入修复无关，未改其断言或伪造通过。夹具自身test-audit-bridge
+  通过。
+- 真实上线范围：QQ桥已通过自身受控端点重载，新PID73516（旧54116退出），
+  单实例监听3100，心跳刷新，/api/status 200：reserved2、dshReady=true、
+  SnowLuma已连且账号在线、未暂停。未发送真实QQ测试消息、未调用真实模型。
+- DSH桌面当时仍运行18:08启动的旧插件模块。改磁盘不等于换内存；必须将
+  DSH桌面完全退出（含托盘驻留）再启动，才加载新index.js。重启后发一条
+  正常问题（或查看下一轮runtime-context/最终输入）验收：不再出现旧
+  “安全感”回声；本轮短问题命中贤惠校准与相应立场；桥接侧同一最终输入
+  同时有总则、词条和完整立场。本次隔离已证明代码，但不把未重启的
+  桌面进程声称为已实测。
+
+四、安装/回退
+--------------------------------------------------
+1. 完整退出DSH桌面，保留运行插件data目录与用户数据。
+2. 备份旧dsh-anti-distortion-library目录；用新ZIP整目录替换，恢复用户
+   原有data/switch-state.json及自定义词库（如果随包副本不是你的状态）。
+   无论zip内是否已有状态文件，都不要用别人的开关覆盖自己的。
+3. 启动DSH桌面，确认主机/插件页能正常打开；QQ桥接进程如未随桌面启动，
+   使用既有受控启动方式。SurfCore代码已在机器上修好并重载；其他机器需
+   同时部署src/bridge.js修复或应用随附桥接补丁，只装插件ZIP不能修桥接。
+4. 回退：恢复修改前备份index.js与bridge.js，重启对应进程。数据格式未变。
+
+本机备份：插件修改前index.js在
+E:/大肥鱼/小鲸鱼调试/_audit/adl-injection-probe-20261230/before/index.js；
+桥接修改前bridge.js在E:/大肥鱼/surfcore/_audit/adl-injection-probe-20261230/before/bridge.js。

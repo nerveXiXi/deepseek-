@@ -27,9 +27,15 @@ function copyPackage() {
       fs.copyFileSync(path.join(SRC, rel), dst);
     }
   }
-  // switch-state.json 是用户运行数据，不进发布包；临时夹具只复制一份用于测试，原件绝不改。
+  // switch-state.json 是用户运行数据，不进发布包。1.6.2 [owner-route-hermetic]：
+  // 临时夹具每次写一份固定关态，既让纯解压包可直接自检，也不读取用户真实
+  // 全局 stance=on 之类的状态（否则前提断言会随用户设置偶发失败）。
   const state = path.join('data', 'switch-state.json');
-  fs.copyFileSync(path.join(SRC, state), path.join(TMP, state));
+  fs.mkdirSync(path.dirname(path.join(TMP, state)), { recursive: true });
+  fs.writeFileSync(path.join(TMP, state), JSON.stringify({
+    version: 2, updatedAt: 1700000000000,
+    global: { stance: false, library: false, praise: false }, sessions: {}, locks: {},
+  }, null, 2));
 }
 function clean(dir) {
   try { for (const ent of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, ent.name); if (ent.isDirectory()) clean(p); else { try { fs.chmodSync(p, 0o644); } catch {} } } } catch {}

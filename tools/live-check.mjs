@@ -1,13 +1,32 @@
 #!/usr/bin/env node
 // 活接口自检：不开 DSH，直接把插件的 HTTP handler 挂到本机临时端口上跑一遍。
-// 用法：ADL_DATA_DIR=<临时数据目录> node tools/live-check.mjs
+// 1.6.2 [live-check-isolated]：每次自建临时 data 副本，写开关/自建词条/删除等
+// 破坏性检查只落在副本；不再要求调用者手工设 ADL_DATA_DIR，直接运行也不碰安装目录。
 // 依赖：本地向量服务可用时顺带验证 /semantic；不可用则只验证降级返回。
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const IDX = path.join(HERE, '..', 'index.js');
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'adl-live-check-'));
+const dataDir = path.join(temp, 'data');
+fs.cpSync(path.join(HERE, '..', 'data'), dataDir, { recursive: true });
+process.env.ADL_DATA_DIR = dataDir;
+function chmodTree(dir) {
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch {}
+  for (const entry of entries) if (entry.isDirectory()) chmodTree(path.join(dir, entry.name));
+  try { fs.chmodSync(dir, 0o777); } catch {}
+}
+process.once('exit', () => {
+  try {
+    chmodTree(temp);
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
+  } catch {}
+});
 
 let handler = null;
 const srv = http.createServer((req, res) => {
