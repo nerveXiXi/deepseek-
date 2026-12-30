@@ -124,7 +124,7 @@ try {
   const q = '你怎么看待贤惠这个词';
   logs.get(ON).push(user(q));
   const first = await assemble(ON);
-  check(first['anti-distortion:stance']?.length > 30 && first['anti-distortion:library']?.includes('「贤惠」本义是贤淑善良'), '真实装配输出立场与词义校准');
+  check(!first['anti-distortion:stance'] && first['anti-distortion:library']?.includes('「贤惠」本义是贤淑善良'), '真实装配的纯词义轮只输出词库校准，不串立场');
   check(!first['anti-distortion:praise'] || !first['anti-distortion:praise'].includes('【夸赞词】'), '问词义不当成刚被夸');
   logs.get(OFF).push(user(q));
   equal(await assemble(OFF), {}, '同进程 OFF 会话不沾 ON 的任何上下文');
@@ -218,7 +218,11 @@ try {
     const sp2 = ctx2.get('systemPrompt');
     const begun = await sp2.assemble({ agent: agent2, session: agent2.session, scope: agent2 });
     const rendered = Object.fromEntries(renderContextSections(begun).filter((x) => x.name.startsWith('anti-distortion:')).map((x) => [x.name, x.text]));
-    check(rendered['anti-distortion:stance']?.length > 30 && rendered['anti-distortion:library']?.includes('「贤惠」本义是'), '无 connection 的真实宿主照常装配立场和词库上下文');
+    check(!rendered['anti-distortion:stance'] && rendered['anti-distortion:library']?.includes('「贤惠」本义是'), '无 connection 的真实宿主：纯词义轮照常装配词库，不串立场');
+    logs2.push(user('你对资本家剥削工人怎么看？'));
+    const begunSubstantive = await sp2.assemble({ agent: agent2, session: agent2.session, scope: agent2 });
+    const renderedSubstantive = Object.fromEntries(renderContextSections(begunSubstantive).filter((x) => x.name.startsWith('anti-distortion:')).map((x) => [x.name, x.text]));
+    check(renderedSubstantive['anti-distortion:stance']?.length > 450 && renderedSubstantive['anti-distortion:stance'].includes('【方法·阶级分析】'), '无 connection 的真实宿主：实质阶级题照常装配深度立场');
     const call = async (method, suffix, body, headers = {}, peer) => {
       const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body), 'utf8')]);
       req.method = method;

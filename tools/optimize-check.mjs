@@ -43,10 +43,10 @@ function check(name, ok, detail) {
   rows.push({ name, ok, detail });
 }
 
-// 1. 词义兜底：带词库条目的问句要给出定义 + 口径，不能只剩模式头
+// 1. 词义兜底：带词库条目的问句由词库给本义和校准；1.6.4纯词义不再额外灌立场教材。
 {
   const p = parts('贤惠到底什么意思');
-  check('词义·贤惠有定义', p.library.includes('本义') && p.library.length >= 200 && p.stance.length > 0 && p.total >= 250, `${p.total} 字，库 ${p.library.length}，口径 ${p.stance.length}`);
+  check('词义·贤惠有定义且不带无关立场课', p.library.includes('本义') && p.library.length >= 200 && p.stance.length === 0 && p.total >= 250, `${p.total} 字，库 ${p.library.length}，立场 ${p.stance.length}`);
   check('词义·无重复句号', !p.library.includes('。。'), p.library.includes('。。') ? '出现 。。' : 'ok');
 }
 // 2. 没词条的概念问句不乱注

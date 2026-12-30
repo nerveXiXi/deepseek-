@@ -70,7 +70,7 @@ try {
   ok(library.includes('后来被用成：') && library.includes('免费保姆'), '保留后来曲解与代价的校准');
   eq(m1.__test.praiseText(d), '', '问词义不能伪装成刚被夸');
   const stance = m1.__test.stancePromptText(d) || '';
-  ok(stance.length > 80 && stance.includes('【'), '立场段实际非空');
+  ok(stance === '', '纯词义提问只交词库校准，不占立场也不多耗字');
   ok(!stance.includes('安全感'), '立场不取自旧回声的安全感');
 
   // 3. 真正的夸赞仍走夸赞库，不被上一条修复压掉。
@@ -83,7 +83,7 @@ try {
   passed += 1;
   ok(m3.__test.praiseText(d3).includes('【夸赞词】') && m3.__test.praiseText(d3).includes('「贤惠」'), '真夸赞命中夸赞词库');
   eq(m3.__test.libraryText(d3), '', '夸赞命中不重复铺总库');
-  ok((m3.__test.stancePromptText(d3) || '').length > 80, '夸赞轮仍可注入立场');
+  ok((m3.__test.stancePromptText(d3) || '') === '', '纯夸赞只交夸赞词库，不误灌立场');
 
   // 4. 未启用会话不因为别的会话锁定开启而沾到任何段落。
   const m4 = await load('off');

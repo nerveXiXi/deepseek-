@@ -206,7 +206,8 @@ try {
       const praiseOut = String(t.praiseText(d) || '');
       const labelOut = String(mod.stanceLabelText(d) || '');
       const plainOut = String(mod.plainText(d) || '');
-      check(stance ? stanceOut.length > 80 && stanceOut.includes('【') : stanceOut === '', `立场 ${stance}`);
+      // 20261230：词义/夸赞命中不再借旧 libraryHit 抬立场，开关开着也只给词条，避免无关耗字。
+      check(stanceOut === '', `纯词义词库轮不占立场 ${stance}`);
       check(stance ? (labelOut === '' || !labelOut.includes('立场')) : labelOut === '', `标签不越过关闭 ${stance}`);
       // 「怎么看待/评价/词义」永不当真夸赞，哪怕夸赞开关开启：应转交总库校准，
       // 这时关掉总库就不注入；用户真夸「你真贤惠」才走 praiseText。

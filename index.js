@@ -1413,9 +1413,10 @@ function stanceResolve(data) {
   const hit = stanceResolveCache.get(data);
   if (hit) return hit;
   const res = computeStance(data);
-  // [budget] 全局上限兜底：整节/核心走的是另一条分支，不经过 chunk 预算，
-  // 这里统一裁一次，保证单轮立场段最长不超过 PROMPT_MAX。
-  if (res.text && res.text.length > PROMPT_MAX) {
+  // [budget] 旧版/自定义提示仍守 PROMPT_MAX；默认 v2 专家路由已按相关性与去重选卡，
+  // 相关范围大时宁可完整交付，不能再把刚选出的契约或关键边界从半句处截掉。
+  const effectFirstV2 = res.plan && res.plan.engine === 'v2' && res.plan.budget && res.plan.budget.mode === 'effect-first-no-truncation';
+  if (!effectFirstV2 && res.text && res.text.length > PROMPT_MAX) {
     res.text = clip(res.text, PROMPT_MAX);
     res.plan = { ...res.plan, chars: res.text.length, truncated: true };
   }
@@ -1564,7 +1565,22 @@ function computeStance(data) {
       pseudoNeutral: gate.pseudoNeutral, argument: gate.argument, judge: gate.judge, classIntent: gate.classIntent,
       coord: gate.coord, consult: gate.consult, claimProbe: gate.claimProbe, playbook: gate.playbook,
     };
-    const r = planStanceV2({ text: q, labelMode: _labelMode, compact: Boolean(data.compact), legacy });
+    // [primary-first-20261230] q 为兼容旧词库/旧门在原句后追加了命中词；v2 只拿用户当前原句
+    // 与紧邻助手回复。上一轮的“女拳”或词义问句不能冒充当前题，一个“你觉得”也不能再把整窗拉进来。
+    const turnPrimary = String(data.source?.text || '').trim() || q;
+    const turnCue = /(?:感觉不如|相比之下|你说的|刚才|上面|前面|读出.{0,8}(?:什么|啥)|看出.{0,8}(?:什么|啥)|品出.{0,8}(?:什么|啥)|什么味|啥味|妙在|高明|真的吗)/.test(turnPrimary)
+      || (turnPrimary.length <= 12 && /(?:这(?:话|事|种|样|套|算|个)|那(?:话|人|样|种|算)|你怎么看|你觉得呢|凭什么)/.test(turnPrimary));
+    const turnContext = turnCue ? String(data.source?.priorAssistant || '').trim().slice(0, 1600) : '';
+    // [split-followup-164] 同一个人把一句拆几条发时，最后一条常只剩“到底给多少/过分吗”。只在短而明显依赖
+    // 前句的省略追问里补最近人话窗口；自足短题（今晚吃什么/今天加班）不带旧题，更不让旧助手回复冒充新问。
+    const needsTurnContext = turnPrimary.length <= 12 && (
+      /^(?:那|这|它|这个|那个|这种|那种|上面|刚才|前面|你说的)/.test(turnPrimary)
+      || /^(?:到底|究竟|然后呢?|后来呢?|那到底|那究竟|所以呢?)/.test(turnPrimary)
+      || /^(?:给多少|要多少|多少钱|多久|多大|过分吗|合理吗|真的吗|凭什么|怎么回事|然后呢|后来呢|是吗|算吗|值吗|值不值|严重吗|正常吗|有用吗|可以吗|行吗|怎么办|为什么呢?)[？?吗呢]*$/.test(turnPrimary)
+    );
+    const userContext = needsTurnContext ? String(data.source?.recent || data.source?.window || '').trim().slice(0, 1600) : '';
+    const r = planStanceV2({ text: turnPrimary, context: turnContext, userContext, labelMode: _labelMode, compact: Boolean(data.compact), legacy,
+      praiseOnly: Boolean(data.praiseHits?.length) && !data.libraryHits?.length });
     if (r.text) { try { data.__stanceV2Applied = true; } catch {} }
     return { text: r.text, plan: r.plan };
   }
@@ -3501,6 +3517,9 @@ function computeSessionPromptSource(ctx, sessionId) {
     let chars = 0;
     let lastUser = '';
     const users = [];
+    // [prior-assistant-20261230] 追问的语境是紧邻的上一轮助手回复，不是更早的用户词义题。
+    let priorAssistant = [];
+    let turnAssistant = [];
     for (const message of messages) {
       // [content-shapes] DSH 原生是 content 分块数组，最新块为 text；旧宿主 /
       // 第三方桥接的只读投影可能直接给字符串、分块字符串或 input_text。只做宽进，
@@ -3532,11 +3551,18 @@ function computeSessionPromptSource(ctx, sessionId) {
       // 动辄几万字：若在拆信封前先加总，一个十个字的私聊也会被误判成长会话，
       // compact=true 却 chatty=false，短问的校准与夸赞档位都跟着选错。
       // 原生 DSH 仍是所有入窗人话累计；不把模型/工具输出、合成提醒计入。
+      if (message?.role === 'assistant' && text.trim()) {
+        // 只留存紧邻上一轮可见助手文本；工具块、推理和其它角色不进来，也不因长会话无限累积。
+        turnAssistant.push(text.trim().slice(0, 1600));
+        if (turnAssistant.length > 8) turnAssistant.shift();
+      }
       if (message?.role === 'user' && (!message.source?.kind || message.source.kind === 'user') && text.trim()) {
         // [chat-prefix] 剥掉 @人 / 回复 xx / Re: 这类平台前缀再入窗口，
         // 否则「@女神」这种名字里的性别字会一路污染到判定。
         const human = extractHumanInputText(text);
         if (!human) continue;
+        priorAssistant = turnAssistant;
+        turnAssistant = [];
         lastUser = stripChatPrefix(human) || human;
         chars += lastUser.length;
         users.push(lastUser);
@@ -3551,9 +3577,9 @@ function computeSessionPromptSource(ctx, sessionId) {
       parts.unshift(users[i]);
       acc += users[i].length;
     }
-    return { text: lastUser, recent: users.slice(-3).join(' '), window: parts.join(' '), chars };
+    return { text: lastUser, recent: users.slice(-3).join(' '), window: parts.join(' '), chars, priorAssistant: priorAssistant.join('\n').slice(0, 1600) };
   } catch {
-    return { text: '', recent: '', window: '', chars: 0 };
+    return { text: '', recent: '', window: '', chars: 0, priorAssistant: '' };
   }
 }
 // [chat-prefix] 各聊天渠道的消息都带前置标记，它们不是内容，还会污染判定：
@@ -3634,7 +3660,7 @@ function getPromptData(ctx, sessionId) {
     && !/(^|\n)#{1,6} |```|^\s*[-*+]\s|^\s*\d+\.\s/m.test(source.text);
   const stance = readStance();
   const sig = [
-    switches.stance, switches.library, switches.praise, compact, chatty, source.text, source.recent, source.chars,
+    switches.stance, switches.library, switches.praise, compact, chatty, source.text, source.recent, source.priorAssistant || '', source.chars,
     stance.id, stance.mode, stance.mtime, stance.bytes,
     loadPraise().meta.stamp || '', loadLibraryStore().meta.stamp || '',
   ].join('|');

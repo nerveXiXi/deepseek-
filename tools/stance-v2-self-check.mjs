@@ -25,7 +25,7 @@ const plainFirst = (text, extra = {}) => {
   return { plain, label, stance, plan, total: plain.length + label.length + stance.length };
 };
 
-ok('版本1.6.0', STANCE_V2_VERSION === '1.6.0');
+ok('版本1.6.4', STANCE_V2_VERSION === '1.6.4');
 const bodies = Object.values(STANCE_V2_UNITS).map((u) => u.body);
 ok('内核非空、每单元有短标题并整句收束', bodies.length >= 60 && bodies.every((b) => b.startsWith('【') && /[。！」”]$/.test(b)) && new Set(bodies).size === bodies.length, `${bodies.length}/${new Set(bodies).size}`);
 ok('不再存在跨单元重复正文，单枚均为完整短句', bodies.every((b) => b.length >= 35 && b.length <= 360), bodies.map((b) => b.length).sort((a, b) => a - b).slice(0, 3).join('/'));
@@ -160,8 +160,9 @@ const womanVictim = out('我被老公打了，好痛，怎么办'); const manVic
 ok('受害求助性别对称：男女都拿到具体安全取证+底线+先接住', ['d.safety', 'd.bottom', 'c.warm'].every((id) => womanVictim.p.units.includes(id) && manVictim.p.units.includes(id)) && ['离开冲突现场', '及时就医验伤', '保存聊天、录音', '不要求完美受害者'].every((w) => womanVictim.s.includes(w) && manVictim.s.includes(w)) && womanVictim.p.units.includes('d.women.safety') && manVictim.p.units.includes('d.men.family') && womanVictim.s.length >= 450 && manVictim.s.length >= 400, `${womanVictim.s.length}/${manVictim.s.length}`);
 const folded = out('男的就不能喊累吗，彩礼太高了', { compact: true });
 ok('长输入compact标记不再把已有卡片裁成空壳', JSON.stringify(folded.p.units) === JSON.stringify(warm.p.units) && folded.s === warm.s && folded.p.budget.limit === null && folded.p.budget.mode === 'effect-first-no-truncation');
-const fallback = planStanceV2({ text: '哈密瓜和西瓜哪个更甜', legacy: { level: 2, genderDomain: false, peopleDomain: false } });
-ok('旧层宽召但无专用卡：通用判断兜底，不再落成零', JSON.stringify(fallback.plan.units) === JSON.stringify(['g.core', 'c.analyze']) && fallback.text.length >= 250, String(fallback.plan.units));
+const oldWideButBenign = planStanceV2({ text: '哈密瓜和西瓜哪个更甜', legacy: { level: 2, genderDomain: false, peopleDomain: false } });
+const fallback = planStanceV2({ text: '假如为了救母亲伤害别人合理吗', legacy: { level: 0, genderDomain: false, peopleDomain: false } });
+ok('1.6.4精度契约：旧层宽召不再让水果偏好落成总论；真实假设伦理仍由通用框架兜底', oldWideButBenign.text === '' && oldWideButBenign.plan.units.length === 0 && JSON.stringify(fallback.plan.units) === JSON.stringify(['g.core', 'c.analyze']) && fallback.text.length >= 250, `${oldWideButBenign.plan.units} / ${fallback.plan.units}`);
 
 // 六B、独立体验审阅的对抗反例：不能把求救者当施暴者，不能把真实维权降成只有安慰，回法不能错拿别的场景台词。
 for (const q of ['我打了老婆的电话她不接']) {
@@ -193,15 +194,15 @@ ok('纯澄清仍一句认错收回，不硬答不存在的问题', correctionOnl
 const correctedCry = planStanceV2({ text: '你误会了，我不是这个意思，我是说我被老公打了怎么办', labelMode: 'correct' });
 ok('correct不吞真实求助：先认错，再完整给安全/取证/底线/温度', JSON.stringify(correctedCry.plan.units) === JSON.stringify(['a.correct', 'd.safety', 'd.women.safety', 'd.bottom', 'c.warm']) && correctedCry.text.length >= 500, String(correctedCry.plan.units));
 const correctedPay = planStanceV2({ text: '别乱扣，我是说我老板欠薪三个月撑不住了怎么办', labelMode: 'correct' });
-ok('correct后的欠薪求助：先收回误会，权利卡不能被情绪优先删掉', JSON.stringify(correctedPay.plan.units) === JSON.stringify(['a.correct', 'd.people.labor', 'c.warm']), String(correctedPay.plan.units));
+ok('correct后的欠薪求助：先收回误会，保留劳动权益与证据/实践方法，情绪不能把它们删掉', JSON.stringify(correctedPay.plan.units) === JSON.stringify(['a.correct', 'd.people.labor', 'd.labor.rights', 'm1.investigate', 'm6.practice-test', 'c.warm']), String(correctedPay.plan.units));
 const bridePriceReply = planStanceV2({ text: '男朋友说彩礼就是卖女儿，我怎么回', labelMode: 'ally' });
 ok('亲密协商求回法不再套群体辱骂台词：有具体立场/证据范围/底线和彩礼协商口径', ['a.ally.head', 'a.identity', 'a.rule', 'a.reply', 'a.delivery', 'a.caution'].every((x) => bridePriceReply.plan.units.includes(x)) && ['彩礼、家务、金钱等亲密协商', '双方实际能力、用途、责任和底线', '不硬套群体口号', '先讲具体事实和感受'].every((w) => bridePriceReply.text.includes(w)) && !['把一群人一起骂了', '继续贴标签我先退出'].some((w) => bridePriceReply.text.includes(w)), String(bridePriceReply.plan.units));
 ok('回法同时覆盖职场：岗位职责/工时/报酬规则，不只亲密关系能用', ['岗位职责、实际工时、报酬和规则', '不上进/不够努力', '换成具体标准'].every((w) => bridePriceReply.text.includes(w)));
 for (const [q, expected] of [
-  ['老板欠薪三个月了，我撑不住了怎么办', ['d.people.labor', 'c.warm']],
-  ['公司欠我三个月工资，房租都交不起了，好焦虑', ['d.people.labor', 'c.warm']],
-  ['孕期被公司辞退，我好焦虑怎么办', ['d.women.work', 'c.warm']],
-  ['我被公司拖欠工资，该怎么维权，好累', ['d.people.labor', 'c.warm']],
+  ['老板欠薪三个月了，我撑不住了怎么办', ['d.people.labor', 'd.labor.rights', 'm1.investigate', 'm6.practice-test', 'c.warm']],
+  ['公司欠我三个月工资，房租都交不起了，好焦虑', ['d.people.labor', 'd.labor.rights', 'm1.investigate', 'm6.practice-test', 'c.warm']],
+  ['孕期被公司辞退，我好焦虑怎么办', ['d.women.work', 'd.labor.rights', 'd.multi', 'm1.investigate', 'm6.practice-test', 'c.warm']],
+  ['我被公司拖欠工资，该怎么维权，好累', ['d.people.labor', 'd.labor.rights', 'm1.investigate', 'm6.practice-test', 'c.warm']],
 ]) {
   const p = planStanceV2({ text: q });
   ok('带情绪的明确权益求助保留权利卡+温度：' + q.slice(0, 13), JSON.stringify(p.plan.units) === JSON.stringify(expected) && p.text.includes('【回应】先接住'), `${p.plan.units} ${p.text.length}字`);
@@ -237,8 +238,8 @@ for (const q of ['男朋友说我欠打，我该怎么办', '老公说我欠打�
   ok('伴侣针对我说“欠打/活该被打”：按针对本人的暴力威胁处理，不当成旁人为暴力叫好', JSON.stringify(p.plan.units) === JSON.stringify(['d.safety', 'd.women.safety', 'd.bottom', 'c.warm']) && !p.text.includes('【拒绝为暴力叫好】') && !p.text.includes('【支持·给反感设边界】'), `${q} → ${p.plan.units}`);
 }
 for (const [q, expected] of [
-  ['家人生病医疗费交不起，好焦虑，怎么办', ['d.people.livelihood', 'c.warm']],
-  ['房价这么高，我快撑不住了怎么办', ['d.people.livelihood', 'c.warm']],
+  ['家人生病医疗费交不起，好焦虑，怎么办', ['d.people.livelihood', 'd.livelihood.health', 'm5.mass-line', 'm6.practice-test', 'm7.balance', 'c.warm']],
+  ['房价这么高，我快撑不住了怎么办', ['d.people.livelihood', 'd.livelihood.housing', 'm2.main-contradiction', 'm5.mass-line', 'm6.practice-test', 'c.warm']],
   ['孩子上学学费交不起，压力好大怎么办', ['d.people.livelihood', 'c.warm']],
   ['失业了房租交不起，好焦虑，该怎么办', ['d.people.livelihood', 'c.warm']],
 ]) {
