@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -184,6 +185,68 @@ try {
   logs.get(ON).push(user(`${term}是什么意思`));
   const ghost = await assemble(ON);
   check(!Object.values(ghost).join('\n').includes(term), '删除自定义词条后真实下一轮不召回幽灵内容');
+
+  // [optional-connection] 再起一个真实 Cordis/SystemPrompt 宿主，故意不提供 connection。
+  // 插件仍须 apply、给会话装动态上下文、给面板提供只读路由；写入因无认证适配器必须拒绝。
+  // 之后补上 connection 时，未把它列进 inject 也必须能通过 ctx.get 发现并沿用旧宿主 admission。
+  let ctx2;
+  try {
+    const id2 = 'fixture-dsh-runtime-no-connection-1.6.2';
+    setSw(ALL_ON);
+    const logs2 = [user('你怎么看待贤惠这个词')];
+    const agent2 = { id: id2, options: { provider: 'fixture', model: 'fixture' }, session: { id: id2, deriveMessages: () => logs2 } };
+    let route = null;
+    ctx2 = new Context();
+    ctx2.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) });
+    ctx2.provide('webServer', {
+      getOrigin: () => 'http://127.0.0.1:64114',
+      register(entry) { route = entry; return () => {}; },
+    });
+    ctx2.provide('agents', { list: () => [agent2] });
+    ctx2.provide('sessions', { get: (id) => id === id2 ? agent2.session : undefined });
+    await ctx2.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: true });
+    await ctx2.plugin({
+      name: 'adl-runtime-check-agent-scope-without-connection',
+      inject: ['systemPrompt', 'agents', 'sessions'],
+      apply(c) { agent2.ctx = createScope(c, agent2).ctx; },
+    });
+    const plugin2 = await import(pathToFileURL(path.join(root, 'index.js')).href + '?dsh-runtime-no-connection=' + Date.now());
+    await ctx2.plugin(plugin2, {});
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    check(ctx2.get('connection') === undefined, '隔离宿主确实未提供 connection');
+    check(route && typeof route.handler === 'function', '无 connection 的宿主也实际 apply 并注册面板路由');
+    const sp2 = ctx2.get('systemPrompt');
+    const begun = await sp2.assemble({ agent: agent2, session: agent2.session, scope: agent2 });
+    const rendered = Object.fromEntries(renderContextSections(begun).filter((x) => x.name.startsWith('anti-distortion:')).map((x) => [x.name, x.text]));
+    check(rendered['anti-distortion:stance']?.length > 30 && rendered['anti-distortion:library']?.includes('「贤惠」本义是'), '无 connection 的真实宿主照常装配立场和词库上下文');
+    const call = async (method, suffix, body, headers = {}, peer) => {
+      const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body), 'utf8')]);
+      req.method = method;
+      req.url = '/api/anti-distortion' + suffix;
+      req.headers = { host: '127.0.0.1:64114', ...headers };
+      let status = 0;
+      let text = '';
+      await route.handler(req, { writeHead(s) { status = s; }, end(chunk) { if (chunk) text += String(chunk); } }, peer);
+      return { status, body: text ? JSON.parse(text) : null };
+    };
+    const state = await call('GET', '/state');
+    equal(state.status, 200, '无 connection 时 GET /state 正常响应');
+    check(state.body?.ok === true && state.body?.readOnly === true && state.body?.meta?.total > 100, '面板只读状态/词库统计实际可用');
+    const before = fs.readFileSync(swFile, 'utf8');
+    const denied = await call('POST', '/switches', { scope: 'global', switches: ALL_ON }, { 'content-type': 'application/json' });
+    equal(denied.status, 403, '无 Peer 且无 connection.admit 时写接口安全拒绝');
+    equal(fs.readFileSync(swFile, 'utf8'), before, '被拒绝的写请求没有改开关文件');
+    ctx2.provide('connection', {
+      admit(req) { return req.headers['x-adl-fixture-owner'] === '1' ? { principal: { kind: 'owner' } } : { rejection: 'not-owner' }; },
+    });
+    const admitted = await call('POST', '/switches', { scope: 'global', switches: ALL_ON }, { 'content-type': 'application/json', 'x-adl-fixture-owner': '1' });
+    equal(admitted.status, 200, '补上 connection 后未 inject 也能由 ctx.get 找到并沿用旧宿主 owner 准入');
+    equal(admitted.body?.global, ALL_ON, '旧宿主 owner 写入在隔离副本中真正生效');
+    const rejected = await call('POST', '/switches', { scope: 'global', switches: ALL_ON }, { 'content-type': 'application/json' });
+    equal(rejected.status, 403, 'connection.admit 返回 rejection 时仍拒绝非 owner');
+  } finally {
+    try { await ctx2?.fiber?.dispose?.(); } catch {}
+  }
 
   console.log(`ADL DSH runtime regression: ${passed} checks passed (real Cordis/SystemPrompt, isolated in-memory sessions)`);
 } finally {

@@ -1,0 +1,111 @@
+抗曲解库 1.6.3 安装、验证与优化指南
+================================================================
+一、包与兼容
+----------------------------------------------------------------
+- 发布包顶层目录 dsh-anti-distortion-library-1.6.3/，与1.6.2同构：插件源码、
+  client、package/exports、locale/icon、纯净 data 白名单、tools 回归脚本、
+  README 和历次发布文档；新增三份1.6.3文档、adl-compat-check 与稳定性专项。
+- 运行要求不变：Node >=20，支持插件设置与 WebServer 的 DSH 桌面。立场内核
+  stance-v2 1.6.0 原文件未改；本版修复在插件 index.js、前端 client.js 和
+  随包自检工具，不改模型、不增外网调用、不改你的开关。
+- 数据格式兼容：switch-state v2、旧扁平合法读并写时迁移 v2、夸赞/自建库和
+  三份索引均沿用；合法请求字段与响应主数据不变。仅畸形/危险载荷改为明确
+  400/409，不再静默当全关或布尔真值。
+- ZIP 不带 switch-state.json、library-store.json、praise-store.json、_backup、
+  日志、_audit、临时文件或本机凭据。praise-store.json 是运行时名单，个人新增
+  条目只应在本机运行目录；全新安装缺失时由总库395条基础夸赞条目派生，内容
+  与该默认种子一致，不需要你手工建文件。
+
+二、安装或升级
+----------------------------------------------------------------
+1. 先备份当前插件目录及需要保留的 data 运行文件。最简单是代码升级、保留
+   原 data 下用户状态；不要用压缩包 data 覆盖运行中的开关、自建库和夸赞库。
+2. 完全退出 DSH 桌面主程序。只关设置窗、刷新页面或切页签不会替换宿主进程
+   已加载的模块；也不要仅看版本号字符串断言运行实例已切到新代码。
+3. 用 DSH 插件安装入口选择1.6.3 ZIP，或解压到新的插件目录再按宿主流程替换。
+   若覆盖已有目录，保留 switch-state.json、library-store.json、praise-store.json
+   和 _backup；新包已主动排除这些文件。
+4. 重开 DSH，在“设置→抗曲解库”确认1.6.3。做一次开启短问、对应库关闭、以及
+   真夸赞/普通词义对照，确认输出口径与原来一致。
+5. QQ/SurfCore 如单独常驻，需受控重载才载入更新后的插件；其生产 bridge.js
+   本版未改，不重启不会改坏旧行为，也不会自动换掉它内存里的旧 index.js。
+   随本轮同步的 bridge-runtime.json 仅版本/时间元数据变化，正文副本哈希不变。
+
+三、升级后应看到什么
+----------------------------------------------------------------
+- 正常页面、正常保存、正常检索的文案和结果不变；慢向量服务下界面可较快拿到
+  主数据保存成功，vector.pending 只是“索引稍后补齐”，不是保存失败。
+- 如果黑话库/自建词由另一个实例改了，当前实例下次查询/提示会读新盘而不吃旧缓存。
+- JSON 偶然写坏或权限暂失：当前调用降级，文件不被空库覆盖；修好后自动恢复。
+- 开关坏值/原型键被拒且文件原样；插件窗自己的 owner 写仍正常，其他身份不能写。
+- 同一边角输入里，当前消息正文有“请回复消息：…”时，不再只因这几个字提前截断；
+  固定尾注只在结尾被剥掉。普通聊天前缀不受影响。
+- 保存后已展开的自定义分类不再残留“看似空”的旧节点；迟到的列表/开关/统计
+  响应不会把新状态盖回去。
+- 连续快速保存不再因同秒只留第一份备份；最多保留最近5份旧快照的规则不变。
+
+四、发布后自检（在解压目录或正式安装目录运行）
+----------------------------------------------------------------
+先看版本与语法（不改数据）：
+   node --check index.js
+   node --check client.js
+   node --version              # 应为 v20 或更新；本次实测 v26.13.1
+   node -p "require('./package.json').version"   # 1.6.3
+
+全部自动回归默认用临时副本/内存依赖，不需要开模型或联网。建议依次：
+   node tools/adl-stability-check.mjs
+预期末行：ADL stability regression: 92 checks passed...；exit 0。检查跨实例、
+暂停回填、响应恢复、真实localhost 413、权限和前端静态契约。
+
+   node tools/adl-compat-check.mjs
+预期：ADL compatibility regression: 110 checks passed...；exit 0。
+
+   node tools/adl-release-regression.mjs
+预期：ADL release regression: 183 checks passed in 12 cases；exit 0。
+
+   node tools/live-check.mjs
+预期：ALL PASS (15)；exit 0。默认向量服务不可用也允许 /semantic 走关键词
+降级；它自建 temp 副本，不改当前安装目录的开关、夸赞库或自建库。
+
+   node tools/self-check.mjs
+预期：ALL PASS (7)。它按场景 spawn 临时数据子进程，测损坏不覆盖等“重跑才
+会暴露”的路径。
+
+   node tools/ui-switch-lock-check.mjs
+预期：ALL PASS (8/8)。这是静态界面/门控契约检查，不是开真实浏览器截图。
+   node tools/owner-route-check.mjs
+预期四组真实路由检查通过；它把发布清单/源码复制到 temp 后加载，不碰本源。
+   node tools/adl-human-source-check.mjs
+预期：32 checks passed。   node tools/optimize-check.mjs 预期 ALL PASS (11/11)。
+   node tools/stance-v2-self-check.mjs 预期 ALL PASS 164。
+
+可选的真实宿主契约回归（需本机有DSH；没有会SKIP，不是失败）：
+   DSH_NODE_MODULES="<DSH安装>/node_modules/@deepseek-ai" node tools/adl-dsh-runtime-check.mjs
+预期：43 checks passed；只装配真实 Cordis/SystemPrompt 和内存会话，不启动模型。
+话题评测不是正确率保证：node tools/topic-gate-eval.mjs 为118/118组内分类；
+node tools/topic-gate-holdout.mjs 为20/20留出集，二者未改词表/阈值。
+
+注意：一般使用不要设 ADL_STRICT=1/ADL_STANCE_DEBUG=on；前者把原本可降级的读取
+异常直接抛出，适合开发抓错，不适合日常。ADL_DATA_DIR、ADL_STATE_DIR 是隔离/便携
+参数；若要指向自定义目录，先备份并确认同源，别把测试临时目录当生产目录。
+
+五、出现问题时怎么退回
+----------------------------------------------------------------
+1. 先停 DSH，保存现场日志和 data（尤其 _backup 最近5份和 switch-state.json）。
+2. 代码回退到1.6.2官方原包，保持1.6.3写出的数据原样即可，没有不兼容的 schema。
+   历史发布目录 E:/大肥鱼/自制插件/历史版本/1.6.2发布/ 的ZIP未改，SHA-256
+   9de68d9166633a9f1444f335a9a0985122325b4bc59fa82fc5a3a5983bc98214。
+3. 重启 DSH；QQ/SurfCore 若单独常驻也受控重载。不要仅刷新页面，也不要拿
+   更早版本或不明来源的补丁覆盖。
+4. 若怀疑数据被覆盖，先只读复制文件再检查，不要连续重试写入；模板逻辑的
+   修复在1.6.3生效，回退后仍保留降级拒写等旧版已有保护，但本版新增的 JS 检查
+   与缓存/异步修复需要新代码才存在。
+
+六、可复现构建与验证口径
+----------------------------------------------------------------
+发布ZIP由源码根 package.json 的 files 白名单枚举生成（locale按实际文件展开），
+不是打包整个目录。构建脚本只在发布暂存/历史版本目录产出，不改真实数据；新包
+不含非白名单文件。SHA256SUMS列出ZIP与本包三份说明文档的校验值。最终数值、
+SHA-256、条目数与源码/解压双跑结果以本次交付报告为准；测试数量指断言/用例，
+不等于对无限种部署、并发时序或输入攻击的绝对保证。完整变更与已知边界见
+《CHANGELOG-1.6.3.txt》。

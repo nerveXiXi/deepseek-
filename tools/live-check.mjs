@@ -44,7 +44,7 @@ const ctx = {
   effect() { return () => {}; },
   on() {},
   get(name) {
-    if (name === 'connection') return { admit() { return { ok: true }; } };
+    if (name === 'connection') return { admit() { return { principal: { kind: 'owner' } }; } };
     return undefined;
   },
 };

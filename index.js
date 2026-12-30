@@ -13,7 +13,10 @@ import { STANCE_TOPIC_ROUTES, matchStanceTopics } from './stance-atlas.js';
 import { planStanceV2 } from './stance-v2.mjs';
 
 export const name = 'anti-distortion-library';
-export const inject = ['webServer', 'systemPrompt', 'connection'];
+// [optional-connection] connection 只在旧宿主没把已认证 Peer 传给 HTTP handler 时，
+// 供写接口的二次准入检查使用；读面板、词库和提示注入都不依赖它。列为必需会让没有
+// connection 服务（或自定义认证层）的宿主整枚插件不 apply。改用 ctx.get 按需取。
+export const inject = ['webServer', 'systemPrompt'];
 
 // [data-dir] data/ 位置参数化：默认插件内 data/，测试或便携部署可用 ADL_DATA_DIR 指到别处。
 // 参数化之后 self-check 能在临时目录里注入损坏文件，不会碰真实用户数据。
@@ -74,6 +77,8 @@ let libraryCache = null;
 let vectorCache = null;
 let customVectorCache = null;
 let libraryVectorCache = null;
+// [async-generation] 异步检索只在数据代次未变时才允许回写缓存。
+let queryGeneration = 0;
 // [store-state] 最近一次读取是否成功。写路径必须先看这里：
 // 读失败时内存里是 fallback，拿它当基线整体覆盖会把用户数据写没。
 // praise / library / switch 三条链路都能实际走到这个坑。
@@ -106,6 +111,16 @@ function refuseWriteOnDegraded(key, label) {
 function stripBom(text) {
   const s = String(text ?? '');
   return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+}
+// [disk-stamp] 同目录可有多个模块/进程实例。「缓存非空就一直用」会永久漏掉另一实例的保存。
+// 纳秒 mtime + 大小只用于判断是否需要重读，不把 mtime 当内容校验；读取失败则不复用旧缓存。
+function fileStamp(file) {
+  try {
+    const st = fs.statSync(file, { bigint: true });
+    return st.mtimeNs + ':' + st.size;
+  } catch (e) {
+    return (e?.code === 'ENOENT' ? 'missing:' : 'error:' + (e?.code || 'STAT')) + path.basename(file);
+  }
 }
 // [store-io] 统一读取约定：{ok,data,error,code,bytes}。
 // 失败不交给调用方猜，也不在内部缓存任何东西。
@@ -303,9 +318,12 @@ function backupStore(file) {
     if (!stat.isFile() || stat.size < 3) return;
     fs.mkdirSync(BACKUP_DIR, { recursive: true });
     const name = path.basename(file).replace(/\.json$/i, '');
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const dest = path.join(BACKUP_DIR, `${name}-${stamp}-${process.pid}.json`);
-    if (!fs.existsSync(dest)) fs.copyFileSync(file, dest);
+    // [backup-unique] 原来只到秒且发现同名就跳过：同秒连续保存三次只留下第一份备份。
+    // 毫秒 + 随机后缀让每次覆盖都有独立快照；保留规则不变，旧备份的文件名也照常参与轮转。
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23);
+    const nonce = crypto.randomBytes(4).toString('hex');
+    const dest = path.join(BACKUP_DIR, `${name}-${stamp}-${process.pid}-${nonce}.json`);
+    fs.copyFileSync(file, dest, fs.constants.COPYFILE_EXCL);
     const rows = fs.readdirSync(BACKUP_DIR).filter((f) => f.startsWith(name + '-')).sort();
     while (rows.length > 5) {
       const old = rows.shift();
@@ -338,7 +356,18 @@ function atomicWrite(file, body, options = {}) {
     try { prevMode = fs.statSync(file).mode & 0o777; } catch {}
     // Windows 上目标文件带只读属性时 rename 会 EPERM，改名之前必须先解锁。
     if (prevMode !== null && prevMode !== 0o644) { try { fs.chmodSync(file, 0o644); } catch {} }
-    fs.renameSync(tmp, file);
+    // [rename-retry] Windows 的安全软件/索引器短暂占用目标时可能报 EPERM/EBUSY。
+    // 同一目录内的 rename 可以安全重试；仅短暂退避，不改变权限、不丢失败时的清理。
+    let renameError = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try { fs.renameSync(tmp, file); renameError = null; break; }
+      catch (e) {
+        renameError = e;
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(e?.code) || attempt === 5) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 + attempt * 10);
+      }
+    }
+    if (renameError) throw renameError;
     renamed = true;
     try {
       const fd = fs.openSync(file, 'r+');
@@ -356,13 +385,19 @@ function writePraise(entries) {
   const body = JSON.stringify({ version: 1, updatedAt: Date.now(), entries }, null, 2);
   backupStore(PRAISE_FILE);
   atomicWrite(PRAISE_FILE, body, { seal: true });
-  praiseCache = { entries, meta: { bytes: Buffer.byteLength(body), mtime: Date.now() } };
+  let mtime = Date.now();
+  try { mtime = fs.statSync(PRAISE_FILE).mtimeMs; } catch {}
+  praiseCache = { entries, meta: { bytes: Buffer.byteLength(body), mtime, stamp: fileStamp(PRAISE_FILE) } };
   setStoreState('praise', true);
   return praiseCache;
 }
 
 function loadPraise() {
-  if (praiseCache) return praiseCache;
+  if (praiseCache) {
+    const stamp = fileStamp(PRAISE_FILE);
+    if (praiseCache.meta.stamp && praiseCache.meta.stamp === stamp) return praiseCache;
+    praiseCache = null;
+  }
   const read = readJsonStore(PRAISE_FILE);
   // [praise-guard] 读失败绝不能把"初始名单"落盘覆盖用户数据。
   // 原来只在内存里降级、注释也写了"不落盘"，但 savePraise 第一行就是 loadPraise().entries，
@@ -381,7 +416,21 @@ function loadPraise() {
       setStoreState('praise', false, storeFailure('base'));
       return { entries: [], meta: { bytes: 0, mtime: 0 }, degraded: true };
     }
-    return writePraise(initialPraiseEntries());
+    // [readonly-init] 某些安装方式只给读权限、目录首次还不存在或暂时被安全软件
+    // 锁住。缺的是可再生的默认文件：能初始化就照旧落盘；不能就继续用基础词库里的
+    // 初始夸赞词只读提供读路径，别让 /state 或整轮注入一起抛错。恢复可写后下一次
+    // 调用会重试初始化，不需要重启。
+    const initial = initialPraiseEntries();
+    setStoreState('praise', true);
+    try {
+      return writePraise(initial);
+    } catch (e) {
+      if (ADL_STRICT) throw e;
+      const why = '默认夸赞词初始化落盘失败：' + (e?.message || e);
+      setStoreState('praise', false, why);
+      warnOnce('praise-init', '夸赞词库暂时不能写入，本次用内存初始名单只读提供', e);
+      return { entries: initial, meta: { bytes: 0, mtime: 0 }, degraded: true };
+    }
   }
   const parsed = read.data;
   if (!Array.isArray(parsed?.entries)) {
@@ -424,10 +473,21 @@ function loadPraise() {
       changed = true;
     }
   } catch (e) { warnOnce('praise-merge', '夸赞词合并失败', e); }
-  if (changed) return writePraise(entries);
+  if (changed) {
+    setStoreState('praise', true);
+    try {
+      return writePraise(entries);
+    } catch (e) {
+      if (ADL_STRICT) throw e;
+      const why = '夸赞词合并回写失败：' + (e?.message || e);
+      setStoreState('praise', false, why);
+      warnOnce('praise-merge-write', '基础夸赞词已合并到内存，但词库目录暂不可写；本次只读提供', e);
+      return { entries, meta: { bytes: read.bytes, mtime: 0 }, degraded: true };
+    }
+  }
   let mtime = 0;
   try { mtime = fs.statSync(PRAISE_FILE).mtimeMs; } catch {}
-  praiseCache = { entries, meta: { bytes: read.bytes, mtime } };
+  praiseCache = { entries, meta: { bytes: read.bytes, mtime, stamp: fileStamp(PRAISE_FILE) } };
   return praiseCache;
 }
 
@@ -437,7 +497,11 @@ function customPath(e) {
 }
 
 function loadLibraryStore() {
-  if (libraryCache) return libraryCache;
+  if (libraryCache) {
+    const stamp = fileStamp(LIBRARY_STORE_FILE);
+    if (libraryCache.meta.stamp && libraryCache.meta.stamp === stamp) return libraryCache;
+    libraryCache = null;
+  }
   const read = readJsonStore(LIBRARY_STORE_FILE);
   // [missing-store] library-store.json 存的是用户自己加的词条。从没加过就不存在，
   // 这是全新安装的正常状态，不是故障。ENOENT 静默按空库处理并缓存。
@@ -446,7 +510,7 @@ function loadLibraryStore() {
   // 还把空库标成 degraded（于是第一次加词直接被 409 拒掉）。
   if (read.missing || read.code === 'ENOENT') {
     setStoreState('library', true);
-    libraryCache = { entries: [], meta: { bytes: 0, mtime: 0 } };
+    libraryCache = { entries: [], meta: { bytes: 0, mtime: 0, stamp: fileStamp(LIBRARY_STORE_FILE) } };
     return libraryCache;
   }
   // [degraded] 其他错误（JSON 损坏、权限、占用）绝不能缓存空库：
@@ -479,7 +543,7 @@ function loadLibraryStore() {
     }));
   let mtime = 0;
   try { mtime = fs.statSync(LIBRARY_STORE_FILE).mtimeMs; } catch {}
-  libraryCache = { entries, meta: { bytes: read.bytes, mtime } };
+  libraryCache = { entries, meta: { bytes: read.bytes, mtime, stamp: fileStamp(LIBRARY_STORE_FILE) } };
   return libraryCache;
 }
 
@@ -488,12 +552,15 @@ function writeLibraryStore(entries) {
   const body = JSON.stringify({ version: 1, updatedAt: Date.now(), entries }, null, 2);
   backupStore(LIBRARY_STORE_FILE);
   atomicWrite(LIBRARY_STORE_FILE, body, { seal: true });
-  libraryCache = { entries, meta: { bytes: Buffer.byteLength(body), mtime: Date.now() } };
+  let mtime = Date.now();
+  try { mtime = fs.statSync(LIBRARY_STORE_FILE).mtimeMs; } catch {}
+  libraryCache = { entries, meta: { bytes: Buffer.byteLength(body), mtime, stamp: fileStamp(LIBRARY_STORE_FILE) } };
   setStoreState('library', true);
   return libraryCache;
 }
 
 function clearQueryCaches() {
+  queryGeneration++;
   cache = null;
   searchCache.clear();
   promptDataCache.clear();
@@ -505,9 +572,17 @@ function clearQueryCaches() {
 }
 
 function load() {
-  if (cache) return cache;
+  if (cache) {
+    const p = loadPraise();
+    const l = loadLibraryStore();
+    if (!p.degraded && !l.degraded
+        && cache.inputStamps?.praise === p.meta.stamp && cache.inputStamps?.library === l.meta.stamp) return cache;
+    // 另一实例已改盘，或本实例刚发现子库降级：旧派生缓存（含向量）一律失效，不能继续供旧结果。
+    clearQueryCaches();
+  }
   const base = loadBase();
-  const libEntries = loadLibraryStore().entries;
+  const libLoad = loadLibraryStore();
+  const libEntries = libLoad.entries;
   const libDeleted = new Set(libEntries.filter((e) => e.deleted === true).map((e) => e.term));
   const libCustom = libEntries
     .filter((e) => !e.deleted && e.pre2012)
@@ -527,7 +602,8 @@ function load() {
   const byTerm = new Map(base.entries.filter((e) => !libDeleted.has(e.term)).map((e) => [e.term, e]));
   for (const e of libCustom) byTerm.set(e.term, e);
 
-  const store = loadPraise().entries;
+  const praiseLoad = loadPraise();
+  const store = praiseLoad.entries;
   const deletedTerms = new Set(store.filter((e) => e.deleted === true).map((e) => e.term));
   const custom = store
     .filter((e) => e.custom === true && e.deleted !== true)
@@ -585,8 +661,9 @@ function load() {
       bulk: entries.filter((e) => e.bulk).length,
       unclassified3: unclassified.length,
       bytes: base.meta.bytes,
-      mtime: Math.max(base.meta.mtime, loadPraise().meta.mtime || 0),
+      mtime: Math.max(base.meta.mtime, praiseLoad.meta.mtime || 0),
     },
+    inputStamps: { praise: praiseLoad.meta.stamp || '', library: libLoad.meta.stamp || '' },
   };
   // [degraded-cache] 任何一个子库读失败时，合并视图都是不完整的。
   // 缓存它会让"文件修好后界面仍旧空着"，直到重启进程——这跟 loadBase 的注释承诺正好相反。
@@ -608,7 +685,7 @@ function classifyPraise(term, pre2012, distorted) {
 function readStanceOne(file) {
   if (!file) return null;
   try {
-    const text = fs.readFileSync(file, 'utf8');
+    const text = stripBom(fs.readFileSync(file, 'utf8'));
     const st = fs.statSync(file);
     return { text, path: file, bytes: Buffer.byteLength(text), mtime: st.mtimeMs };
   } catch { return null; }
@@ -622,25 +699,10 @@ function readStanceFile() {
   if (shared && shared.text.trim() && (!bundled || shared.mtime > bundled.mtime + 1000)) {
     let mirrored = false;
     try {
-      // [mirror-fix] 原来强依赖 statSync 成功（文件不存在就直接放弃回写），
-      // 而且没给 444 的目标解封：Windows 上 rename 到只读文件会 EPERM，
-      // 失败被 catch 吞掉后仍然返回 mirrored:true —— 面板显示「已同步」，磁盘其实没动。
-      let prev = null;
-      try { prev = fs.statSync(BUNDLED_STANCE).mode & 0o777; } catch {}
-      // [atomic] 先写同目录临时文件再 rename：中途断电/崩溃不会留下半截立场文件。
-      const tmpStance = BUNDLED_STANCE + '.tmp-' + process.pid;
-      try {
-        fs.writeFileSync(tmpStance, shared.text, 'utf8');
-        fs.chmodSync(tmpStance, 0o644);
-        if (prev !== null) { try { fs.chmodSync(BUNDLED_STANCE, 0o644); } catch {} }
-        fs.renameSync(tmpStance, BUNDLED_STANCE);
-        mirrored = true;
-        if (prev !== null) { try { fs.chmodSync(BUNDLED_STANCE, prev); } catch {} }
-      } finally {
-        // [atomic] rename 成功时 tmpStance 已不存在，这里只在失败时兜底清理；
-        // 否则回写被占用会留下 .tmp-PID 文件，越积越多。
-        try { if (fs.existsSync(tmpStance)) fs.unlinkSync(tmpStance); } catch {}
-      }
+      // [mirror-atomic] 走统一原子写：既有 fsync、权限还原和有界重试，也不会留下固定名 .tmp-PID。
+      // 只有实际完成 rename 才报 mirrored:true；失败仍按本次读到的外部内容注入。
+      atomicWrite(BUNDLED_STANCE, shared.text, { seal: false });
+      mirrored = true;
     } catch (e) { warnOnce('stance-mirror', '外部立场回写插件内失败（本次仍按外部内容注入）', e); }
     return { ...shared, path: BUNDLED_STANCE, mirrored };
   }
@@ -655,8 +717,23 @@ function readStanceStore() {
     warnOnce('stance-store', '自定义立场读取失败，本次按空处理（不允许写）', new Error(read.error));
     return { version: 1, mode: 'topic', selectedId: DEFAULT_STANCE_ID, stances: [], degraded: true };
   }
-  setStoreState('stance', true);
   const j = read.ok ? read.data : null;
+  const missing = read.missing || read.code === 'ENOENT';
+  const badEntries = !missing && (
+    !j || typeof j !== 'object' || Array.isArray(j)
+    || (j.stances !== undefined && !Array.isArray(j.stances))
+    || (Array.isArray(j.stances) && j.stances.some((x) => !x || typeof x !== 'object' || Array.isArray(x) || !x.id))
+  );
+  if (badEntries) {
+    // [stance-shape] 合法 JSON 但形状不对（null/数组/stances 非数组或条目损坏）时，
+    // 不能标记为可写空库：下一次切换/新建会拿新对象覆盖现场。保留原文件，修复后自动恢复。
+    const why = '自定义立场格式异常：顶层或 stances 条目损坏';
+    setStoreState('stance', false, why);
+    if (ADL_STRICT) throw new Error(why);
+    warnOnce('stance-shape', why + '，本次按只读默认处理', new Error(why));
+    return { version: 1, mode: 'topic', selectedId: DEFAULT_STANCE_ID, stances: [], degraded: true };
+  }
+  setStoreState('stance', true);
   const stances = Array.isArray(j?.stances) ? j.stances.filter((x) => x && x.id && x.id !== DEFAULT_STANCE_ID).map((x) => ({
     id: String(x.id), name: String(x.name || '未命名立场').slice(0, 80), text: String(x.text || ''),
     builtin: false, updatedAt: Number(x.updatedAt) || 0,
@@ -728,6 +805,7 @@ let stanceVecBuilding = null;
 let stanceEmbedDownUntil = 0;
 const STANCE_EMBED_COOLDOWN_MS = 60000;
 const stanceQueryVectors = new Map();
+const stanceQueryInflight = new Map();
 
 function stanceSections(text) {
   const lines = String(text || '').split(/\r?\n/);
@@ -765,22 +843,35 @@ function stanceVec(a, b) {
 // [breaker] embedding 服务挂掉时，每条消息都会撞一次 12 秒超时，异步也照样堆请求。
 // 连续失败 3 次就熔断 2 分钟，期间直接返回空，语义召回暂时缺席、关键词照常命中。
 let stanceEmbedFails = 0;
+function noteStanceEmbedFailure() {
+  stanceEmbedFails += 1;
+  if (stanceEmbedFails >= 3) {
+    stanceEmbedDownUntil = Math.max(stanceEmbedDownUntil, Date.now() + 120000);
+    stanceEmbedFails = 0;
+  }
+}
 async function stanceEmbed(texts) {
   if (Date.now() < stanceEmbedDownUntil) return [];
   try {
+    const sent = texts.slice(0, 24);
     const r = await fetch(EMBED_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ texts: texts.slice(0, 24) }),
+      body: JSON.stringify({ texts: sent }),
       signal: AbortSignal.timeout(12000),
     });
     const j = await r.json();
-    const ok = j && j.ok && Array.isArray(j.vectors);
-    if (ok) stanceEmbedFails = 0;
-    return ok ? j.vectors : [];
+    const raw = j?.vectors;
+    const dim = raw?.[0]?.length || 0;
+    const ok = r.ok && j?.ok === true && Array.isArray(raw) && raw.length === sent.length
+      && raw.every((v) => validEmbedding(v, dim));
+    // [stance-valid] HTTP 503/ok:false、少返回、NaN/全零/混维度都不能算成功：
+    // 原来这些会绕过失败计数，导致预取每条新消息仍反复撞半死服务。
+    if (!ok) { noteStanceEmbedFailure(); return []; }
+    stanceEmbedFails = 0;
+    return raw;
   } catch {
-    stanceEmbedFails += 1;
-    if (stanceEmbedFails >= 3) { stanceEmbedDownUntil = Date.now() + 120000; stanceEmbedFails = 0; }
+    noteStanceEmbedFailure();
     return [];
   }
 }
@@ -792,7 +883,7 @@ async function ensureStanceVectors() {
   if (stanceVecBuilding) return stanceVecBuilding;
   if (Date.now() < stanceEmbedDownUntil) return null;
   try {
-    const old = JSON.parse(fs.readFileSync(STANCE_VECTOR_FILE, 'utf8'));
+    const old = JSON.parse(stripBom(fs.readFileSync(STANCE_VECTOR_FILE, 'utf8')));
     const dimOk = !old?.dim || (Array.isArray(old.sections) && old.sections.every((s) => Array.isArray(s.vector) && s.vector.length === old.dim));
     if (old?.sig === sig && Array.isArray(old.sections) && old.sections.length && dimOk) {
       stanceVectorIndex = old;
@@ -817,13 +908,19 @@ async function ensureStanceVectors() {
   }
   stanceVecBuilding = (async () => {
     try {
-      const sections = stanceSections(readStance().text);
-      const chunkList = stanceChunks(readStance().text);
+      const stanceText = readStance().text;
+      const sections = stanceSections(stanceText);
+      const chunkList = stanceChunks(stanceText);
       const vectors = [];
+      let stanceDim = 0;
       for (let i = 0; i < sections.length; i += 12) {
         const chunk = sections.slice(i, i + 12);
         const got = await stanceEmbed(chunk.map((s) => s.heading + '\n' + s.text));
         if (got.length !== chunk.length) throw new Error('stance embedding mismatch');
+        for (const v of got) {
+          if (!validEmbedding(v) || (stanceDim && v.length !== stanceDim)) throw new Error('stance embedding dimension mismatch');
+          stanceDim = v.length;
+        }
         vectors.push(...got);
       }
       const chunkVectors = [];
@@ -831,9 +928,15 @@ async function ensureStanceVectors() {
         const chunk = chunkList.slice(i, i + 24);
         const got = await stanceEmbed(chunk.map((c) => c.label + '\n' + c.text));
         if (got.length !== chunk.length) throw new Error('stance chunk embedding mismatch');
+        for (const v of got) {
+          if (!validEmbedding(v) || (stanceDim && v.length !== stanceDim)) throw new Error('stance chunk embedding dimension mismatch');
+          stanceDim = v.length;
+        }
         chunkVectors.push(...got);
       }
-      const index = { sig, model: 'bge-small-zh-v1.5', dim: vectors[0]?.length || 0, updatedAt: Date.now(), sections: sections.map((s, i) => ({ ...s, vector: vectors[i] })), chunks: chunkList.map((c, i) => ({ ...c, vector: chunkVectors[i] })) };
+      // 模型等待期间立场正文若被改过，不把旧段落挂到新签名下，也不冤枉模型记熔断。
+      if (stanceSig() !== sig) return null;
+      const index = { sig, model: 'bge-small-zh-v1.5', dim: stanceDim, updatedAt: Date.now(), sections: sections.map((s, i) => ({ ...s, vector: vectors[i] })), chunks: chunkList.map((c, i) => ({ ...c, vector: chunkVectors[i] })) };
       // [hardening] 原子写：temp → rename，写入中断不会留下半截索引
       // [retry] 落盘失败原来直接吞掉：内存里明明有索引，重启后又得重建一次（还要再撞 12 秒超时）。
       // 现在重试一次并明确告警。
@@ -855,9 +958,11 @@ async function ensureStanceVectors() {
       }
       stanceVectorIndex = index;
       return index;
-    } catch { stanceEmbedDownUntil = Date.now() + STANCE_EMBED_COOLDOWN_MS; return null; }
-    finally { stanceVecBuilding = null; }
-  })();
+    } catch {
+      stanceEmbedDownUntil = Math.max(stanceEmbedDownUntil, Date.now() + STANCE_EMBED_COOLDOWN_MS);
+      return null;
+    }
+  })().finally(() => { stanceVecBuilding = null; });
   return stanceVecBuilding;
 }
 
@@ -1113,12 +1218,20 @@ export function stanceChunkCuesForBridge() {
 async function prefetchStanceVector(sessionId, text) {
   const t = String(text || '').trim().slice(0, 1000);
   if (!t || stanceQueryVectors.has(t)) return;
-  const idx = await ensureStanceVectors();
-  if (!idx) return;
-  const v = await stanceEmbed([t]);
-  if (Array.isArray(v?.[0])) {
-    stanceQueryVectors.set(t, v[0]);
-    if (stanceQueryVectors.size > 200) stanceQueryVectors.delete(stanceQueryVectors.keys().next().value);
+  if (stanceQueryInflight.has(t)) return stanceQueryInflight.get(t);
+  const task = (async () => {
+    const idx = await ensureStanceVectors();
+    if (!idx) return;
+    const v = await stanceEmbed([t]);
+    if (validEmbedding(v?.[0])) {
+      stanceQueryVectors.set(t, v[0]);
+      if (stanceQueryVectors.size > 200) stanceQueryVectors.delete(stanceQueryVectors.keys().next().value);
+    }
+  })();
+  stanceQueryInflight.set(t, task);
+  try { await task; }
+  finally {
+    if (stanceQueryInflight.get(t) === task) stanceQueryInflight.delete(t);
   }
 }
 
@@ -1942,6 +2055,25 @@ export function stanceLabelText(data) {
   return PROMPT_LABEL_ALLY_HEAD + '\n' + PROMPT_LABEL + '\n' + PROMPT_LABEL_TABLE;
 }
 const SWITCH_KEYS = ['stance', 'library', 'praise'];
+const RESERVED_SESSION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+function switchSessionId(value, label = '会话标识') {
+  const okType = typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value));
+  const id = okType ? String(value).trim() : '';
+  if (!id || RESERVED_SESSION_KEYS.has(id)) throw httpError(label + '无效', 400);
+  return id;
+}
+function validateSwitchFlags(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw httpError('switches 必须是对象', 400);
+  for (const k of SWITCH_KEYS) {
+    if (value[k] !== undefined && typeof value[k] !== 'boolean') throw httpError('开关值必须是布尔', 400);
+  }
+  return value;
+}
+function validateSwitchInputIds(value) {
+  if (!Array.isArray(value)) throw httpError('缺会话列表', 400);
+  return value.map((raw) => switchSessionId(raw, '会话列表中的标识'));
+}
 // [default-off] 默认关闭：这个插件真正要用上的会话很少，与其每次新会话都要手动关，
 // 不如默认不启用、需要时手动开。改动只影响「新会话继承什么」和「文件缺失时的兜底」，
 // 已有会话记录原样保留，不受影响。
@@ -1955,16 +2087,61 @@ function normalizeSwitchObject(input, base) {
 
 function readSwitchDoc() {
   const read = readJsonStore(SWITCH_FILE);
-  if (!read.ok && read.code !== 'ENOENT') {
+  const missing = read.missing || read.code === 'ENOENT';
+  if (!read.ok && !missing) {
     // [switch-guard] 读失败退化成「全关」并不可怕，可怕的是下一次写盘拿它当基线：
     // 57 条会话开关 + 6 个锁会一次性消失，用户只会看到「插件自己全关了」。
     setStoreState('switch', false, read.error);
     warnOnce('switch-read', '开关文件读取失败，本次按全关处理（不允许写）', new Error(read.error));
     return { global: { ...DEFAULT_SWITCHES }, sessions: {}, locks: {}, degraded: true };
   }
+  // [switch-shape] 文件能 JSON.parse 不代表它属于本插件可写的格式。旧版是扁平的
+  // {stance,library,praise}，当前是 {version,global,sessions,locks}；null/数组/
+  // 损坏的局部字段或把 "false" 写成字符串都不是任一已知格式。以前会把它们
+  // 静默当全关，下一次点面板再把未知内容覆写成 v2，原文件就永久丢了。与语法损坏
+  // 同样处理：本次只读全关，不写回、不误把字符串 "false" 当开启。
+  const plainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const validFlags = (v) => SWITCH_KEYS.every((k) => v[k] === undefined || typeof v[k] === 'boolean');
+  let source;
+  let shapeError = '';
+  if (missing) {
+    source = { global: {}, sessions: {} };
+  } else if (!plainObject(read.data)) {
+    shapeError = '开关文件格式异常：顶层不是对象';
+  } else {
+    const j = read.data;
+    if (Object.prototype.hasOwnProperty.call(j, 'global')) {
+      if (!plainObject(j.global) || !validFlags(j.global)) shapeError = '开关文件格式异常：global 含非布尔开关';
+      else if (j.sessions !== undefined && !plainObject(j.sessions)) shapeError = '开关文件格式异常：sessions 不是对象';
+      else if (j.locks !== undefined && !plainObject(j.locks)) shapeError = '开关文件格式异常：locks 不是对象';
+      else {
+        for (const value of Object.values(j.sessions || {})) {
+          if (!plainObject(value) || !validFlags(value)) { shapeError = '开关文件格式异常：会话开关不是布尔对象'; break; }
+        }
+        if (!shapeError) for (const value of Object.values(j.locks || {})) {
+          if (typeof value !== 'boolean') { shapeError = '开关文件格式异常：锁定值不是布尔'; break; }
+        }
+        if (!shapeError && (Object.keys(j.sessions || {}).some((id) => RESERVED_SESSION_KEYS.has(id))
+          || Object.keys(j.locks || {}).some((id) => RESERVED_SESSION_KEYS.has(id)))) shapeError = '开关文件格式异常：非法会话标识';
+      }
+      source = j;
+    } else {
+      // 旧扁平格式只可能有三个开关键（以及纯记录用的 version/updatedAt）。
+      const keys = Object.keys(j);
+      const switchKeys = keys.filter((k) => SWITCH_KEYS.includes(k));
+      const metadata = new Set(['version', 'updatedAt', 'updated_at']);
+      if ((!switchKeys.length && keys.some((k) => !metadata.has(k))) || !validFlags(j)
+        || switchKeys.some((k) => typeof j[k] !== 'boolean')) shapeError = '开关文件格式异常：未知的旧格式';
+      source = { global: j, sessions: {} };
+    }
+  }
+  if (shapeError) {
+    setStoreState('switch', false, shapeError);
+    if (ADL_STRICT) throw new Error(shapeError);
+    warnOnce('switch-shape', shapeError + '，本次按全关处理（不覆盖原文件）', new Error(shapeError));
+    return { global: { ...DEFAULT_SWITCHES }, sessions: {}, locks: {}, degraded: true };
+  }
   setStoreState('switch', true);
-  const j = read.ok ? read.data : null;
-  const source = j && j.global ? j : { global: j, sessions: {} };
   const global = normalizeSwitchObject(source.global, DEFAULT_SWITCHES);
   const sessions = {};
   if (source.sessions && typeof source.sessions === 'object') {
@@ -1981,12 +2158,16 @@ function readSwitchDoc() {
 
 function effectiveSwitches(sessionId, doc) {
   const base = doc || readSwitchDoc();
-  const override = sessionId ? base.sessions[String(sessionId)] : null;
+  const sid = sessionId === undefined || sessionId === null ? '' : String(sessionId);
+  const override = sid && hasOwn(base.sessions, sid) ? base.sessions[sid] : null;
   return { ...base.global, ...(override || {}) };
 }
 
 function writeSwitchDoc(doc) {
   refuseWriteOnDegraded('switch', '开关文件');
+  for (const id of [...Object.keys(doc.sessions || {}), ...Object.keys(doc.locks || {})]) {
+    if (RESERVED_SESSION_KEYS.has(id)) throw httpError('非法会话标识', 400);
+  }
   const body = {
     version: 2,
     updatedAt: Date.now(),
@@ -2001,21 +2182,35 @@ function writeSwitchDoc(doc) {
 }
 
 function writeSwitches(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw httpError('请求体必须是对象', 400);
   const doc = readSwitchDoc();
   if (doc.degraded) refuseWriteOnDegraded('switch', '开关文件');
   // [switch-audit] 开关一次 workspace 级批量写就能把几十个会话翻掉，出过「改了又被改回去」查不清来源的情况。
   // 这里留一份改前快照，落盘前把差异打出来。
   const before = { global: { ...doc.global }, sessions: JSON.parse(JSON.stringify(doc.sessions)), locks: { ...doc.locks } };
-  const scope = String(input?.scope || 'global');
-  const switches = input?.switches && typeof input.switches === 'object' ? input.switches : input;
-  const locked = (id) => doc.locks[String(id)] === true;
+  const rawScope = input.scope;
+  if (rawScope !== undefined && rawScope !== null && rawScope !== '' && typeof rawScope !== 'string' && typeof rawScope !== 'number') {
+    throw httpError('scope 无效', 400);
+  }
+  const scope = rawScope === undefined || rawScope === null || rawScope === '' ? 'global' : String(rawScope).trim();
+  // [strict-input] null/"false" 曾被宽松真值判断当成开启；坏结构也可能静默成功并落盘空改动。
+  // 合法 UI 只发送布尔开关、字符串选项与宿主会话 ID；其余一律 400，不触碰原文件。
+  let switches = {};
+  if (hasOwn(input, 'switches')) switches = validateSwitchFlags(input.switches);
+  else {
+    for (const k of SWITCH_KEYS) {
+      if (input[k] !== undefined && typeof input[k] !== 'boolean') throw httpError('开关值必须是布尔', 400);
+    }
+    switches = input;
+  }
+  const locked = (id) => hasOwn(doc.locks, String(id)) && doc.locks[String(id)] === true;
   if (scope === 'all') {
     doc.global = normalizeSwitchObject(switches, doc.global);
     for (const id of Object.keys(doc.sessions)) if (!locked(id)) delete doc.sessions[id];
   } else if (scope === 'lock') {
-    const id = String(input?.sessionId || '');
-    if (!id) throw new Error('缺会话');
-    if (input?.value === false) delete doc.locks[id];
+    const id = switchSessionId(input.sessionId);
+    if (typeof input.value !== 'boolean') throw httpError('锁定值必须是布尔', 400);
+    if (input.value === false) delete doc.locks[id];
     else {
       doc.sessions[id] = { ...effectiveSwitches(id, doc) };
       doc.locks[id] = true;
@@ -2027,39 +2222,40 @@ function writeSwitches(input) {
     // 批量操作会话时不该顺手把它改掉；想改默认值请用单项总开关（scope:'option'）。
     // [list] 必须按前端传来的完整会话列表逐个写：没写过 override 的会话根本不在
     // doc.sessions 里，只遍历 doc.sessions 等于只改了「以前改过的那些」。
-    const ids = Array.isArray(input?.sessionIds) ? input.sessionIds.map(String) : [];
+    const ids = validateSwitchInputIds(input.sessionIds);
     if (!ids.length) throw new Error('缺会话列表');
     for (const id of ids) {
       if (locked(id)) continue;
       doc.sessions[id] = normalizeSwitchObject(switches, effectiveSwitches(id, doc));
     }
   } else if (scope === 'option') {
-    const option = String(input?.option || '');
-    if (!SWITCH_KEYS.includes(option)) throw new Error('未知开关项');
-    doc.global[option] = input?.value !== false;
+    const option = typeof input.option === 'string' ? input.option : '';
+    if (!SWITCH_KEYS.includes(option)) throw httpError('未知开关项', 400);
+    if (typeof input.value !== 'boolean') throw httpError('开关值必须是布尔', 400);
+    doc.global[option] = input.value;
     for (const [id, value] of Object.entries(doc.sessions)) {
       if (locked(id)) continue;
       delete value[option];
       if (Object.keys(value).length === 0) delete doc.sessions[id];
     }
   } else if (scope === 'workspaceOption') {
-    const option = String(input?.option || '');
-    if (!SWITCH_KEYS.includes(option) || !Array.isArray(input?.sessionIds)) throw new Error('参数不完整');
-    const value = input?.value !== false;
-    for (const raw of input.sessionIds) {
-      const id = String(raw);
+    const option = typeof input.option === 'string' ? input.option : '';
+    if (!SWITCH_KEYS.includes(option) || !Array.isArray(input.sessionIds)) throw httpError('参数不完整', 400);
+    if (typeof input.value !== 'boolean') throw httpError('开关值必须是布尔', 400);
+    const value = input.value;
+    for (const id of validateSwitchInputIds(input.sessionIds)) {
       if (locked(id)) continue;
       // [perf] 原来这里每个 id 调一次 effectiveSwitches → 重读一遍 JSON。
       // 50 个会话点一次批量开关 = 50 次同步读盘 + 50 次全量规范化，全部阻塞事件循环。
       doc.sessions[id] = { ...effectiveSwitches(id, doc), [option]: value };
     }
   } else if (scope === 'workspace') {
-    const ids = Array.isArray(input?.sessionIds) ? input.sessionIds.map(String) : [];
+    const ids = validateSwitchInputIds(input.sessionIds);
     for (const id of ids) { if (!locked(id)) doc.sessions[id] = normalizeSwitchObject(switches, effectiveSwitches(id, doc)); }
   } else if (scope && scope !== 'global') {
     // [proto] '__proto__' 作为 scope 会改原型而不是写条目（落盘时还会丢），直接拒绝。
-    if (scope === '__proto__' || scope === 'constructor' || scope === 'prototype') throw new Error('非法会话标识');
-    doc.sessions[scope] = normalizeSwitchObject(switches, effectiveSwitches(scope, doc));
+    const id = switchSessionId(scope);
+    doc.sessions[id] = normalizeSwitchObject(switches, effectiveSwitches(id, doc));
   } else {
     doc.global = normalizeSwitchObject(switches, doc.global);
   }
@@ -2104,10 +2300,17 @@ async function loadTitles(ctx, ids) {
   const querySvc = ctx.get?.('sessionQuery');
   if (!querySvc || typeof querySvc.readTitleSnapshots !== 'function') return {};
   const out = {};
+  const controller = new AbortController();
+  let timer = null;
   try {
     const results = await Promise.race([
-      querySvc.readTitleSnapshots(wanted, new AbortController().signal),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('title timeout')), 6000)),
+      querySvc.readTitleSnapshots(wanted, controller.signal),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          try { controller.abort(); } catch {}
+          reject(new Error('title timeout'));
+        }, 6000);
+      }),
     ]);
     for (const result of results) {
       if (result?.status !== 'fulfilled') continue;
@@ -2119,6 +2322,7 @@ async function loadTitles(ctx, ids) {
       out[String(id)] = title;
     }
   } catch (e) { warnOnce('title-batch', '会话标题批量读取失败', e); }
+  finally { if (timer) clearTimeout(timer); }
   return out;
 }
 
@@ -2220,6 +2424,24 @@ function praiseList(query) {
     : entries.slice();
   return items.sort((a, b) => a.term.localeCompare(b.term));
 }
+function activePraiseCount() {
+  return loadPraise().entries.filter((e) => !e.deleted).length;
+}
+function scheduleVectorSync(kind, run) {
+  let task;
+  try { task = run(); }
+  catch (e) {
+    warnOnce('vector-bg-' + kind, kind + ' 向量后台回填失败（主数据已保存）', e);
+    return { pending: true, failed: true };
+  }
+  Promise.resolve(task).then(
+    (result) => {
+      if (result?.failed) console.warn(`[anti-distortion] ${kind} 向量暂未补齐，主数据已保存；下次保存或重试时会继续回填`);
+    },
+    (e) => warnOnce('vector-bg-' + kind, kind + ' 向量后台回填失败（主数据已保存）', e),
+  );
+  return { pending: true };
+}
 
 function httpError(message, statusCode) {
   const err = new Error(message);
@@ -2260,6 +2482,7 @@ function savePraise(body) {
     entries.push({ term, pre2012: clip(pre2012, 2000), categoryPath, aliases, distorted: clip(body?.distorted, 2000), guard: clip(body?.guard, 2000), custom: true, deleted: false });
   }
   writePraise(entries);
+  customSyncRevision++;
   clearQueryCaches();
   return loadPraise();
 }
@@ -2277,6 +2500,7 @@ function deletePraise(term) {
   const entries = current.filter((e) => normalize(e.term) !== key);
   if (baseHas) entries.push({ term: t, pre2012: '已删除', categoryPath: ['夸赞/评价', '已删除', '已删除'], custom: true, aliases: [], distorted: '', guard: '', deleted: true });
   writePraise(entries);
+  customSyncRevision++;
   clearQueryCaches();
   return loadPraise();
 }
@@ -2325,6 +2549,7 @@ function saveLibrary(body) {
     entries.push({ term: oldTerm, categoryPath: ['其他', '已删除', '已删除'], pre2012: '已删除', distorted: '', guard: '', aliases: [], custom: true, deleted: true });
   }
   writeLibraryStore(entries);
+  librarySyncRevision++;
   clearQueryCaches();
   return loadLibraryStore();
 }
@@ -2342,6 +2567,7 @@ function deleteLibrary(term) {
   const entries = loadLibraryStore().entries.filter((e) => normalize(e.term) !== key);
   entries.push({ term: t, categoryPath: ['其他', '已删除', '已删除'], pre2012: '已删除', distorted: '', guard: '', aliases: [], custom: true, deleted: true });
   writeLibraryStore(entries);
+  librarySyncRevision++;
   clearQueryCaches();
   return loadLibraryStore();
 }
@@ -2374,6 +2600,8 @@ function rank(entry, key) {
 
 let customSyncPromise = null;
 let customVecMigrating = false;
+let customSyncRevision = 0;
+let librarySyncRevision = 0;
 const semanticCache = new Map();
 // [mem] 查询词走缓存，词库不变时永不清理；长期运行会随查询多样性无限涨。
 const SEMANTIC_CACHE_MAX = 500;
@@ -2395,19 +2623,30 @@ function encodeQuantVec(vector) {
 }
 
 function loadCustomVectors() {
-  if (customVectorCache) return customVectorCache;
+  if (customVectorCache) {
+    const stamp = fileStamp(CUSTOM_VECTOR_FILE);
+    if (customVectorCache.meta?.stamp && customVectorCache.meta.stamp === stamp) return customVectorCache;
+    customVectorCache = null;
+  }
   try {
-    const parsed = JSON.parse(fs.readFileSync(CUSTOM_VECTOR_FILE, 'utf8'));
-    const dim = Number(parsed?.dim) || 0;
-    const raw = Array.isArray(parsed?.entries) ? parsed.entries : [];
-    const entries = raw
+    const parsed = JSON.parse(stripBom(fs.readFileSync(CUSTOM_VECTOR_FILE, 'utf8')));
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) throw new Error('自定义词向量格式异常：entries 不是数组');
+    const declaredDim = Number(parsed.dim) || 0;
+    const raw = parsed.entries;
+    let entries = raw
       .map((e) => {
         // [v2] 新格式用 int8 + base64（和总库向量一致），v1 的裸浮点数组继续读。
         const vector = Array.isArray(e?.vector) ? normalizeVec(e.vector) : (e?.v ? decodeQuantVec(e.v) : []);
         return { term: String(e?.term || ''), sig: String(e?.sig || ''), vector };
       })
-      .filter((e) => e.term && e.vector.length && (!dim || e.vector.length === dim));
-    customVectorCache = { entries, map: new Map(entries.map((e) => [e.term, e])), version: Number(parsed?.version) || 1 };
+      .filter((e) => e.term && validEmbedding(e.vector));
+    const dim = declaredDim || entries[0]?.vector.length || 0;
+    entries = entries.filter((e) => !dim || e.vector.length === dim);
+    if (raw.length && !entries.length) throw new Error('自定义词向量没有可用的有限非零向量');
+    customVectorCache = {
+      entries, map: new Map(entries.map((e) => [e.term, e])), version: Number(parsed.version) || 1,
+      meta: { stamp: fileStamp(CUSTOM_VECTOR_FILE) },
+    };
     // [migrate] 5.84MB 裸浮点每次改一个词就整份重写。读进来先按 v2 压一遍，
     // 只在原文件是 v1 时做一次，失败就继续用 v1（功能不受影响）。
     if (customVectorCache.version < 2 && entries.length && !customVecMigrating) {
@@ -2418,84 +2657,124 @@ function loadCustomVectors() {
   } catch (e) {
     // [vec-log] 没加过自定义词时这个文件本来就不存在（ENOENT 正常）；
     // 但如果是 JSON 损坏却一直静默，语义检索会永久只剩关键词命中。
-    if (e?.code !== 'ENOENT') warnOnce('custom-vec', '自定义词向量读取失败，本次跳过', e);
-    customVectorCache = { entries: [], map: new Map(), version: 2 };
+    if (e?.code === 'ENOENT') {
+      customVectorCache = { entries: [], map: new Map(), version: 2, meta: { stamp: fileStamp(CUSTOM_VECTOR_FILE) } };
+      return customVectorCache;
+    }
+    // [vec-recover] 半秒的占用/修复后的文件都不能被一次失败钉死到进程退出。
+    // 失败结果只供本次调用临时降级；不赋给 cache，下一次调用会重新读盘。
+    warnOnce('custom-vec', '自定义词向量读取失败，本次跳过（文件修复后会自动重试）', e);
+    return { entries: [], map: new Map(), version: 2, error: String(e?.message ?? e), degraded: true };
   }
   return customVectorCache;
 }
 
 function writeCustomVectors(map, opts = {}) {
   const entries = [...map.values()].sort((a, b) => a.term.localeCompare(b.term));
+  const dim = entries[0]?.vector?.length || 0;
+  if (entries.some((e) => !validEmbedding(e.vector) || e.vector.length !== dim)) throw new Error('自定义词向量维度或数值无效，已保留原文件');
   // [v2] 存 int8 base64：395 条从 5.84MB 降到 ~0.35MB，且不再每次编辑全量重写大文件。
   const packed = entries.map((e) => ({
     term: e.term,
     sig: e.sig,
     v: Array.isArray(e.vector) && e.vector.length ? encodeQuantVec(e.vector) : '',
   }));
-  const dim = entries[0]?.vector?.length || 0;
   const body = JSON.stringify({ version: 2, dim, updatedAt: Date.now(), entries: packed });
   if (!opts.migrated) backupStore(CUSTOM_VECTOR_FILE);
   atomicWrite(CUSTOM_VECTOR_FILE, body, { seal: true });
-  customVectorCache = { entries, map: new Map(entries.map((e) => [e.term, e])), version: 2 };
+  customVectorCache = {
+    entries, map: new Map(entries.map((e) => [e.term, e])), version: 2,
+    meta: { stamp: fileStamp(CUSTOM_VECTOR_FILE) },
+  };
+  queryGeneration++;
   semanticCache.clear();
+  return customVectorCache;
 }
 
-async function embedCustomBatch(texts) {
-  let timer = null;
+async function embedCustomBatch(texts, expectedDim = 0) {
+  // [abort] Promise.race 只让调用方先失败，底层 fetch 和连接仍挂着。与 stanceEmbed
+  // 一样让超时真正取消请求，避免本地向量服务异常时积累未关闭连接。
   let response;
   try {
-    response = await Promise.race([
-      fetch(EMBED_URL, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ texts }),
-      }),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('embed timeout')), 6000); }),
-    ]);
-  } finally { if (timer) clearTimeout(timer); }
+    response = await fetch(EMBED_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ texts }),
+      signal: AbortSignal.timeout(6000),
+    });
+  } catch (e) { throw new Error('embed timeout: ' + (e?.message || e)); }
+  if (!response.ok) throw new Error('embed HTTP ' + response.status);
   const body = await response.json();
   if (!body?.ok || !Array.isArray(body.vectors) || body.vectors.length !== texts.length) throw new Error('embed 无向量');
+  const dim = expectedDim || body.vectors[0]?.length || 0;
+  if (!dim || body.vectors.some((v) => !validEmbedding(v, dim))) throw new Error('embed 向量维度或数值无效');
   return body.vectors.map(normalizeVec);
 }
 
 function syncCustomVectors() {
   if (customSyncPromise) return customSyncPromise;
   customSyncPromise = (async () => {
-    const entries = loadPraise().entries.filter((e) => !e.deleted);
-    const current = loadCustomVectors();
-    const map = new Map(current.map);
-    const desired = new Set(entries.map((e) => e.term));
-    const missing = [];
-    let changed = false;
-    for (const entry of entries) {
-      const sig = praiseVectorSig(entry);
-      const old = map.get(entry.term);
-      if (!old || old.sig !== sig || !Array.isArray(old.vector) || !old.vector.length) {
-        if (old) { map.delete(entry.term); changed = true; }
-        missing.push({ entry, sig });
-      }
-    }
-    for (const term of [...map.keys()]) {
-      if (!desired.has(term)) { map.delete(term); changed = true; }
-    }
-    let embedded = 0;
-    let failed = false;
-    for (let i = 0; i < missing.length; i += 16) {
-      const chunk = missing.slice(i, i + 16);
-      try {
-        const vectors = await embedCustomBatch(chunk.map(({ entry }) => entry.term + '：' + entry.pre2012 + ' ' + entry.distorted));
-        for (let j = 0; j < chunk.length; j += 1) {
-          map.set(chunk[j].entry.term, { term: chunk[j].entry.term, sig: chunk[j].sig, vector: vectors[j] });
-          embedded += 1;
-          changed = true;
+    let persistedEmbedded = 0;
+    const waitForRepair = () => ({
+      count: loadCustomVectors().entries.length, embedded: persistedEmbedded, failed: false, deferred: true, pending: true,
+    });
+    // [sync-drain] 一次回填可能跨多个网络 await。期间的新保存/删除必须使旧快照作废并再排空；
+    // 不能把后到调用直接挂到旧 promise 上，否则保存返回成功却永久缺那条向量。
+    for (let round = 0; round < 6; round++) {
+      if (storeFailure('praise') || storeFailure('base')) return waitForRepair();
+      const sourceStamp = fileStamp(PRAISE_FILE);
+      const sourceRevision = customSyncRevision;
+      const praiseLoad = loadPraise();
+      if (praiseLoad.degraded) return waitForRepair();
+      const entries = praiseLoad.entries.filter((e) => !e.deleted);
+      const current = loadCustomVectors();
+      const vectorsStamp = current.meta?.stamp || fileStamp(CUSTOM_VECTOR_FILE);
+      const map = new Map(current.map);
+      const desired = new Set(entries.map((e) => e.term));
+      const missing = [];
+      let changed = false;
+      let expectedDim = current.entries[0]?.vector?.length || loadVectors().dim || 0;
+      for (const entry of entries) {
+        const sig = praiseVectorSig(entry);
+        const old = map.get(entry.term);
+        if (!old || old.sig !== sig || !validEmbedding(old.vector)) {
+          if (old) { map.delete(entry.term); changed = true; }
+          missing.push({ entry, sig });
         }
-      } catch {
-        failed = true;
-        break;
       }
+      for (const term of [...map.keys()]) {
+        if (!desired.has(term)) { map.delete(term); changed = true; }
+      }
+      let embedded = 0;
+      let failed = false;
+      for (let i = 0; i < missing.length; i += 16) {
+        const chunk = missing.slice(i, i + 16);
+        try {
+          const vectors = await embedCustomBatch(chunk.map(({ entry }) => entry.term + '：' + entry.pre2012 + ' ' + entry.distorted), expectedDim);
+          if (!expectedDim) expectedDim = vectors[0].length;
+          for (let j = 0; j < chunk.length; j += 1) {
+            map.set(chunk[j].entry.term, { term: chunk[j].entry.term, sig: chunk[j].sig, vector: vectors[j] });
+            embedded += 1;
+            changed = true;
+          }
+        } catch {
+          failed = true;
+          break;
+        }
+      }
+      const sourceMoved = customSyncRevision !== sourceRevision || fileStamp(PRAISE_FILE) !== sourceStamp;
+      const vectorsMoved = fileStamp(CUSTOM_VECTOR_FILE) !== vectorsStamp;
+      if (sourceMoved || vectorsMoved) {
+        // 旧向量映射属于旧快照，写了会把并发结果盖回去。失败时也丢弃这份部分结果；
+        // 成功则立刻按最新主库与最新向量文件重新算，所有等待者一起等到最新一轮做完。
+        if (!failed) continue;
+        return { count: loadCustomVectors().entries.length, embedded: persistedEmbedded, failed: true, staleDiscarded: true, pending: true };
+      }
+      if (changed) writeCustomVectors(map);
+      persistedEmbedded += embedded;
+      return { count: map.size, embedded: persistedEmbedded, failed, ...(failed ? { pending: true } : {}) };
     }
-    if (changed) writeCustomVectors(map);
-    return { count: map.size, embedded, failed };
+    return { count: loadCustomVectors().entries.length, embedded: persistedEmbedded, failed: false, pending: true };
   })().finally(() => { customSyncPromise = null; });
   return customSyncPromise;
 }
@@ -2503,73 +2782,122 @@ function syncCustomVectors() {
 let librarySyncPromise = null;
 
 function loadLibraryVectors() {
-  if (libraryVectorCache) return libraryVectorCache;
+  if (libraryVectorCache) {
+    const stamp = fileStamp(LIBRARY_VECTOR_FILE);
+    if (libraryVectorCache.meta?.stamp && libraryVectorCache.meta.stamp === stamp) return libraryVectorCache;
+    libraryVectorCache = null;
+  }
   try {
-    const parsed = JSON.parse(fs.readFileSync(LIBRARY_VECTOR_FILE, 'utf8'));
-    const entries = (Array.isArray(parsed?.entries) ? parsed.entries : [])
-      .filter((e) => e && e.term && Array.isArray(e.vector) && e.vector.length)
+    const parsed = JSON.parse(stripBom(fs.readFileSync(LIBRARY_VECTOR_FILE, 'utf8')));
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) throw new Error('词库向量格式异常：entries 不是数组');
+    let entries = parsed.entries
+      .filter((e) => e && e.term && validEmbedding(e.vector))
       .map((e) => ({ term: String(e.term), sig: String(e.sig || ''), vector: normalizeVec(e.vector) }));
-    libraryVectorCache = { entries, map: new Map(entries.map((e) => [e.term, e])) };
+    const dim = entries[0]?.vector.length || 0;
+    entries = entries.filter((e) => e.vector.length === dim);
+    if (parsed.entries.length && !entries.length) throw new Error('词库向量没有可用的有限非零向量');
+    libraryVectorCache = { entries, map: new Map(entries.map((e) => [e.term, e])), meta: { stamp: fileStamp(LIBRARY_VECTOR_FILE) } };
   } catch (e) {
-    if (e?.code !== 'ENOENT') warnOnce('library-vec', '词库向量读取失败，本次跳过', e);
-    libraryVectorCache = { entries: [], map: new Map() };
+    if (e?.code === 'ENOENT') {
+      libraryVectorCache = { entries: [], map: new Map(), meta: { stamp: fileStamp(LIBRARY_VECTOR_FILE) } };
+      return libraryVectorCache;
+    }
+    warnOnce('library-vec', '词库向量读取失败，本次跳过（文件修复后会自动重试）', e);
+    return { entries: [], map: new Map(), error: String(e?.message ?? e), degraded: true };
   }
   return libraryVectorCache;
 }
 
 function writeLibraryVectors(map) {
   const entries = [...map.values()].sort((a, b) => a.term.localeCompare(b.term));
+  const dim = entries[0]?.vector?.length || 0;
+  if (entries.some((e) => !validEmbedding(e.vector) || e.vector.length !== dim)) throw new Error('词库向量维度或数值无效，已保留原文件');
   const body = JSON.stringify({ version: 1, updatedAt: Date.now(), entries }, null, 2);
   atomicWrite(LIBRARY_VECTOR_FILE, body, { seal: true });
-  libraryVectorCache = { entries, map: new Map(entries.map((e) => [e.term, e])) };
+  libraryVectorCache = { entries, map: new Map(entries.map((e) => [e.term, e])), meta: { stamp: fileStamp(LIBRARY_VECTOR_FILE) } };
+  queryGeneration++;
   semanticCache.clear();
+  return libraryVectorCache;
 }
 
 function syncLibraryVectors() {
   if (librarySyncPromise) return librarySyncPromise;
   librarySyncPromise = (async () => {
-    const entries = loadLibraryStore().entries.filter((e) => !e.deleted && e.pre2012);
-    const current = loadLibraryVectors();
-    const map = new Map(current.map);
-    const desired = new Set(entries.map((e) => e.term));
-    const missing = [];
-    let changed = false;
-    for (const entry of entries) {
-      const sig = praiseVectorSig(entry);
-      const old = map.get(entry.term);
-      if (!old || old.sig !== sig || !Array.isArray(old.vector) || !old.vector.length) {
-        if (old) { map.delete(entry.term); changed = true; }
-        missing.push({ entry, sig });
-      }
-    }
-    for (const term of [...map.keys()]) if (!desired.has(term)) { map.delete(term); changed = true; }
-    let embedded = 0;
-    let failed = false;
-    for (let i = 0; i < missing.length; i += 16) {
-      const chunk = missing.slice(i, i + 16);
-      try {
-        const vectors = await embedCustomBatch(chunk.map(({ entry }) => entry.term + '：' + entry.pre2012 + ' ' + entry.distorted));
-        for (let j = 0; j < chunk.length; j += 1) {
-          map.set(chunk[j].entry.term, { term: chunk[j].entry.term, sig: chunk[j].sig, vector: vectors[j] });
-          embedded += 1;
-          changed = true;
+    let persistedEmbedded = 0;
+    const waitForRepair = () => ({
+      count: loadLibraryVectors().entries.length, embedded: persistedEmbedded, failed: false, deferred: true, pending: true,
+    });
+    for (let round = 0; round < 6; round++) {
+      if (storeFailure('library') || storeFailure('base')) return waitForRepair();
+      const sourceStamp = fileStamp(LIBRARY_STORE_FILE);
+      const sourceRevision = librarySyncRevision;
+      const libraryLoad = loadLibraryStore();
+      if (libraryLoad.degraded) return waitForRepair();
+      const entries = libraryLoad.entries.filter((e) => !e.deleted && e.pre2012);
+      const current = loadLibraryVectors();
+      const vectorsStamp = current.meta?.stamp || fileStamp(LIBRARY_VECTOR_FILE);
+      const map = new Map(current.map);
+      const desired = new Set(entries.map((e) => e.term));
+      const missing = [];
+      let changed = false;
+      let expectedDim = current.entries[0]?.vector?.length || loadVectors().dim || 0;
+      for (const entry of entries) {
+        const sig = praiseVectorSig(entry);
+        const old = map.get(entry.term);
+        if (!old || old.sig !== sig || !validEmbedding(old.vector)) {
+          if (old) { map.delete(entry.term); changed = true; }
+          missing.push({ entry, sig });
         }
-      } catch {
-        failed = true;
-        break;
       }
+      for (const term of [...map.keys()]) if (!desired.has(term)) { map.delete(term); changed = true; }
+      let embedded = 0;
+      let failed = false;
+      for (let i = 0; i < missing.length; i += 16) {
+        const chunk = missing.slice(i, i + 16);
+        try {
+          const vectors = await embedCustomBatch(chunk.map(({ entry }) => entry.term + '：' + entry.pre2012 + ' ' + entry.distorted), expectedDim);
+          if (!expectedDim) expectedDim = vectors[0].length;
+          for (let j = 0; j < chunk.length; j += 1) {
+            map.set(chunk[j].entry.term, { term: chunk[j].entry.term, sig: chunk[j].sig, vector: vectors[j] });
+            embedded += 1;
+            changed = true;
+          }
+        } catch {
+          failed = true;
+          break;
+        }
+      }
+      const sourceMoved = librarySyncRevision !== sourceRevision || fileStamp(LIBRARY_STORE_FILE) !== sourceStamp;
+      const vectorsMoved = fileStamp(LIBRARY_VECTOR_FILE) !== vectorsStamp;
+      if (sourceMoved || vectorsMoved) {
+        if (!failed) continue;
+        return { count: loadLibraryVectors().entries.length, embedded: persistedEmbedded, failed: true, staleDiscarded: true, pending: true };
+      }
+      if (changed) writeLibraryVectors(map);
+      persistedEmbedded += embedded;
+      return { count: map.size, embedded: persistedEmbedded, failed, ...(failed ? { pending: true } : {}) };
     }
-    if (changed) writeLibraryVectors(map);
-    return { count: map.size, embedded, failed };
+    return { count: loadLibraryVectors().entries.length, embedded: persistedEmbedded, failed: false, pending: true };
   })().finally(() => { librarySyncPromise = null; });
   return librarySyncPromise;
 }
 
+function validEmbedding(v, expectedDim = 0) {
+  if (!Array.isArray(v) || !v.length || (expectedDim && v.length !== expectedDim)) return false;
+  let norm2 = 0;
+  for (const x of v) {
+    if (typeof x !== 'number' || !Number.isFinite(x)) return false;
+    norm2 += x * x;
+  }
+  return Number.isFinite(norm2) && norm2 > 0;
+}
+
 function normalizeVec(v) {
+  if (!validEmbedding(v)) return [];
   let n = 0;
-  for (const x of v || []) n += (Number(x) || 0) ** 2;
+  for (const x of v) n += x * x;
   n = Math.sqrt(n);
-  return n ? (v || []).map((x) => (Number(x) || 0) / n) : (v || []);
+  return v.map((x) => x / n);
 }
 
 function decodeQuantVec(s) {
@@ -2582,17 +2910,23 @@ function decodeQuantVec(s) {
 }
 
 function vectorInfo() {
-  let loaded = 0;
-  let error = '';
-  if (vectorCache) { loaded = vectorCache.total || vectorCache.entries.length; error = vectorCache.error || ''; }
-  return { count: loadVectors().total || 0, loaded, error };
+  const current = loadVectors();
+  return {
+    count: current.total || 0,
+    loaded: current.error ? 0 : (current.total || current.entries.length || 0),
+    error: current.error || '',
+  };
 }
 
 function loadVectors() {
-  if (vectorCache !== null) return vectorCache;
+  if (vectorCache) {
+    const stamp = fileStamp(VECTOR_FILE);
+    if (vectorCache.meta?.stamp && vectorCache.meta.stamp === stamp) return vectorCache;
+    vectorCache = null;
+  }
   try {
     const data = load();
-    const parsed = JSON.parse(fs.readFileSync(VECTOR_FILE, 'utf8'));
+    const parsed = JSON.parse(stripBom(fs.readFileSync(VECTOR_FILE, 'utf8')));
     // [dim] 向量维度必须和建库时一致，否则 dotVec 会按较短的截断，
     // 算出一个「看起来很高」的相似度把错词顶到第一位。有 dim 就严格校验。
     const dim = Number(parsed?.dim) || 0;
@@ -2606,20 +2940,28 @@ function loadVectors() {
         .map((x) => ({ term: x.term, parent: byTerm.get(x.parent), vector: decodeQuantVec(x.v) }))
         .filter((x) => x.parent && okVec(x.vector));
       const dropped = (parsed.entries.length - entries.length) + (parsed.aliases.length - aliases.length);
-      vectorCache = { entries, aliases, total: entries.length + aliases.length, dim: dim || (entries[0]?.vector.length ?? 0), skipped: dropped, error: '' };
+      vectorCache = {
+        entries, aliases, total: entries.length + aliases.length, dim: dim || (entries[0]?.vector.length ?? 0),
+        skipped: dropped, error: '', meta: { stamp: fileStamp(VECTOR_FILE) },
+      };
       if (dropped) warnOnce('vec-dim', `向量库有 ${dropped} 条维度不符/已失效，已跳过`);
       return vectorCache;
     }
     const entries = data.entries.filter((e) => e.vector !== false);
     if (!Array.isArray(parsed?.vectors) || parsed.vectors.length !== entries.length || !entries.length) {
-      vectorCache = { entries: [], aliases: [], total: 0, error: '向量数量与核心词条不一致' };
-      return vectorCache;
+      return { entries: [], aliases: [], total: 0, error: '向量数量与核心词条不一致', degraded: true };
     }
     const vectors = parsed.vectors.map((v) => normalizeVec(v));
     const badDim = dim ? vectors.filter((v) => v.length !== dim).length : 0;
-    vectorCache = { entries: entries.map((entry, i) => ({ entry, vector: vectors[i] })).filter((x) => !dim || x.vector.length === dim), aliases: [], total: entries.length, dim: dim || vectors[0]?.length || 0, skipped: badDim, error: '' };
+    const validRows = entries.map((entry, i) => ({ entry, vector: vectors[i] })).filter((x) => validEmbedding(x.vector) && (!dim || x.vector.length === dim));
+    if (entries.length && !validRows.length) return { entries: [], aliases: [], total: 0, error: '向量数值无效或维度不符', degraded: true };
+    vectorCache = {
+      entries: validRows, aliases: [], total: entries.length, dim: dim || vectors[0]?.length || 0,
+      skipped: badDim, error: '', meta: { stamp: fileStamp(VECTOR_FILE) },
+    };
   } catch (e) {
-    vectorCache = { entries: [], aliases: [], total: 0, error: String(e?.message ?? e) };
+    // [vec-recover] 错误只是本次降级，不缓存；文件/权限恢复后同进程下一次调用自动重读。
+    return { entries: [], aliases: [], total: 0, error: String(e?.message ?? e), degraded: true };
   }
   return vectorCache;
 }
@@ -2631,7 +2973,18 @@ function dotVec(a, b) {
   return dot;
 }
 
-async function embedQuery(text) {
+const queryEmbedInflight = new Map();
+function embedQuery(text) {
+  const existing = queryEmbedInflight.get(text);
+  if (existing) return existing;
+  const task = embedQueryOnce(text);
+  queryEmbedInflight.set(text, task);
+  return task.finally(() => {
+    if (queryEmbedInflight.get(text) === task) queryEmbedInflight.delete(text);
+  });
+}
+
+async function embedQueryOnce(text) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), EMBED_TIMEOUT_MS);
   try {
@@ -2644,11 +2997,11 @@ async function embedQuery(text) {
     if (!response.ok) throw new Error('HTTP ' + response.status);
     let body = null;
     try { body = await response.json(); } catch { body = null; }
-    const vec = normalizeVec(body?.vectors?.[0] || []);
-    if (!body?.ok || !vec.length) throw new Error('没有返回向量');
-    const dim = loadVectors().dim;
-    if (dim && vec.length !== dim) throw new Error(`维度不符（${vec.length}≠${dim}）`);
-    return vec;
+    const raw = body?.vectors?.[0];
+    if (!body?.ok || !validEmbedding(raw)) throw new Error('没有返回有限非零向量');
+    const dim = loadVectors().dim || loadCustomVectors().entries[0]?.vector?.length || loadLibraryVectors().entries[0]?.vector?.length || 0;
+    if (dim && raw.length !== dim) throw new Error(`维度不符（${raw.length}≠${dim}）`);
+    return normalizeVec(raw);
   } finally {
     clearTimeout(timer);
   }
@@ -2666,9 +3019,12 @@ function keywordFallback(key, error) {
   };
 }
 
-async function semanticSearch(q) {
+async function semanticSearch(q, retriesLeft = 2) {
   const key = String(q || '').trim();
   if (key.length < 2 || key.length > 80) throw new Error('查询词长度需为 2–80 字');
+  // 先让合并缓存校验磁盘指纹；另一实例的保存会在这里使旧查询缓存和旧向量失效。
+  const snapshot = load();
+  const generation = queryGeneration;
   if (semanticCache.has(key)) return semanticCache.get(key);
   const customExact = loadPraise().entries.filter((e) => e.custom === true && e.deleted !== true).find((e) =>
     normalize(e.term) === normalize(key) || e.aliases.some((a) => normalize(a) === normalize(key)));
@@ -2694,7 +3050,7 @@ async function semanticSearch(q) {
     semanticCache.set(key, result);
     return result;
   }
-  const baseExact = load().exact.get(normalize(key));
+  const baseExact = snapshot.exact.get(normalize(key));
   if (baseExact) {
     const result = { total: 1, vectorCount: loadVectors().total + loadCustomVectors().entries.length + loadLibraryVectors().entries.length, items: [{
       term: baseExact.term, matchedTerm: key, categoryPath: baseExact.categoryPath,
@@ -2720,17 +3076,27 @@ async function semanticSearch(q) {
     warnOnce('embed-fallback', '本地向量服务不可用，语义搜索降级为关键词检索', e);
     return keywordFallback(key, e);
   }
+  // [async-generation] 网络等待期间保存/删除/同步落盘都会递增代次。旧快照即使刚算完也不得
+  // 重新写入已清空的缓存；重读最新词条与向量再来，连续变动超过有限重试时只作关键词降级。
+  if (generation !== queryGeneration) {
+    if (retriesLeft > 0) return semanticSearch(key, retriesLeft - 1);
+    return keywordFallback(key, new Error('词库或向量索引正在刷新'));
+  }
   const scored = vectors.entries.map(({ entry, vector }) => ({ entry, score: dotVec(queryVec, vector) }));
   for (const a of vectors.aliases) scored.push({ entry: a.parent, matchedTerm: a.term, score: dotVec(queryVec, a.vector) });
   const customByTerm = new Map(loadPraise().entries.filter((e) => !e.deleted).map((e) => [e.term, e]));
   for (const cv of customVectors.entries) {
     const entry = customByTerm.get(cv.term);
-    if (entry) scored.push({ entry, score: dotVec(queryVec, cv.vector) });
+    if (entry && cv.sig === praiseVectorSig(entry) && validEmbedding(cv.vector, queryVec.length)) {
+      scored.push({ entry, score: dotVec(queryVec, cv.vector) });
+    }
   }
   const libraryByTerm = new Map(loadLibraryStore().entries.filter((e) => !e.deleted).map((e) => [e.term, e]));
   for (const lv of libraryVectors.entries) {
     const entry = libraryByTerm.get(lv.term);
-    if (entry) scored.push({ entry: { ...entry, praise: false, bulk: false }, score: dotVec(queryVec, lv.vector) });
+    if (entry && lv.sig === praiseVectorSig(entry) && validEmbedding(lv.vector, queryVec.length)) {
+      scored.push({ entry: { ...entry, praise: false, bulk: false }, score: dotVec(queryVec, lv.vector) });
+    }
   }
   const bestByTerm = new Map();
   for (const row of scored) {
@@ -2772,6 +3138,8 @@ async function semanticSearch(q) {
 const searchCache = new Map();
 function search(q, category, limit, offset) {
   const cacheKey = JSON.stringify([q, category, limit, offset]);
+  // 先校验磁盘输入指纹；另一实例的保存会在此清掉旧搜索结果，不能先命中旧 searchCache。
+  load();
   if (searchCache.has(cacheKey)) return searchCache.get(cacheKey);
   const data = load();
   const key = normalize(q);
@@ -2861,34 +3229,48 @@ function debugQuery(q, category) {
     query: { q, category },
     total: result.total,
     items: result.items,
-    meta: { ...load().meta, praise: loadPraise().entries.length },
-    praise: loadPraise().entries.length,
+    meta: { ...load().meta, praise: activePraiseCount() },
+    praise: activePraiseCount(),
   };
 }
 
 function readBody(req, limit = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
+    const fail = (status, message) => {
+      if (settled) return false;
+      settled = true;
+      const err = new Error(message);
+      err.statusCode = status;
+      reject(err);
+      return true;
+    };
     req.on('data', (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > limit) {
-        const err = new Error('请求体太大');
-        err.statusCode = 413;
-        reject(err);
-        req.destroy();
+        // [body-limit] 先回 413，再排空剩余输入。原来立即 destroy 会让客户端只看到 ECONNRESET，
+        // 约定 JSON 错误根本发不出去；同时只结算一次，晚到的 data/end/error 全部忽略。
+        chunks.length = 0;
+        if (fail(413, '请求体太大')) { try { req.resume?.(); } catch {} }
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
-      try { resolve(chunks.length ? JSON.parse(stripBom(Buffer.concat(chunks).toString('utf8'))) : {}); } catch (e) {
-        const err = new Error('请求体不是合法 JSON');
-        err.statusCode = 400;
-        reject(err);
-      }
+      if (settled) return;
+      settled = true;
+      try { resolve(chunks.length ? JSON.parse(stripBom(Buffer.concat(chunks).toString('utf8'))) : {}); }
+      catch (e) { reject(Object.assign(new Error('请求体不是合法 JSON'), { statusCode: 400 })); }
     });
-    req.on('error', reject);
+    req.on('error', (e) => fail(Number(e?.statusCode) || 400, '请求体读取失败：' + String(e?.message || e)));
+    req.on('aborted', () => fail(400, '请求体读取被中止'));
+    const declared = Number(req.headers?.['content-length']);
+    if (Number.isFinite(declared) && declared > limit) {
+      if (fail(413, '请求体太大')) { try { req.resume?.(); } catch {} }
+    }
   });
 }
 
@@ -2908,15 +3290,18 @@ function hostInfo(value) {
     // 于是同源判断永远 false —— 面板所有路由 403，包括只读的 /state。
     const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : 'http://' + raw;
     const u = new URL(url);
-    return { host: u.hostname.toLowerCase(), port: u.port || (u.protocol === 'https:' ? '443' : '80') };
+    return { protocol: u.protocol, host: u.hostname.toLowerCase(), port: u.port || (u.protocol === 'https:' ? '443' : '80') };
   } catch { return null; }
 }
 function sameHostOrigin(ctx, req) {
   try {
     const origin = typeof ctx.webServer?.getOrigin === 'function' ? ctx.webServer.getOrigin() : '';
     if (!origin) return true; // 宿主太老读不到 origin，退回原行为，不误伤
-    const got = hostInfo(req.headers?.host);
     const want = hostInfo(origin);
+    const rawHost = String(req.headers?.host || '').trim();
+    // Host 头不带端口时是协议默认端口。宿主 origin 若为 https，不能再按 http:80 比较，
+    // 否则 HTTPS 默认端口/反代 terminating TLS 场景会把所有同源请求拒掉。显式端口仍逐字比较。
+    const got = hostInfo(/^[a-z][a-z0-9+.-]*:\/\//i.test(rawHost) ? rawHost : ((want?.protocol || 'http:') + '//' + rawHost));
     if (!got || !want) return true;
     if (got.port !== want.port) return false;
     if (got.host === want.host) return true;
@@ -2937,9 +3322,11 @@ function pluginWindowWrite(ctx, req, peer) {
     const connection = ctx.get?.('connection');
     if (!connection || typeof connection.admit !== 'function') return false;
     const admission = connection.admit(req);
-    if (!admission || 'rejection' in admission) return false;
-    if (admission.principal && admission.principal.kind !== 'owner') return false;
-    return !admission.signal?.aborted;
+    if (!admission || typeof admission !== 'object' || 'rejection' in admission) return false;
+    // [admit-shape] 真实 PeerAdmission 是 {peer:{principal,signal}}，旧适配层是平铺字段。
+    // 两种都认；既无 rejection 又拿不到 owner principal 的宽松返回值（如 {ok:true}）必须拒绝。
+    const admitted = admission.peer ?? admission;
+    return admitted?.principal?.kind === 'owner' && !admitted?.signal?.aborted;
   } catch { return false; }
 }
 
@@ -2987,6 +3374,34 @@ function sessionPromptSource(ctx, sessionId) {
 // 实际说了什么」，不能把整份脚手架当用户发言：否则角色卡里的「安全感」一直
 // 命中，桥接已注入的「免费保姆」又被拿来二次匹配，真正问的「贤惠」反而落选。
 // 这里只拆桥接的明确信封；DSH 原生对话/其他客户端仍是原文。
+// [reply-tail] 桥接回复指令是固定后缀，不是正文里的第一个关键词。从右侧空行候选中只认
+// 能一直匹配到结尾的完整指令；正文里引用「请回复消息：…」或伪装的多段不会被当尾注截断。
+function isBridgeReplyTail(raw) {
+  const lines = String(raw || '').replace(/^\s+|\s+$/g, '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return false;
+  let i = 0;
+  if (lines[0].startsWith('注意：消息里的 [引用')) {
+    if (lines.length === 1) return true;
+    i = 1;
+  }
+  const main = lines.slice(i);
+  if (!main.length) return false;
+  if (main[0].startsWith('想分多条消息时用空格分隔')) return main.length === 1;
+  if (/^请回复消息[。.]?$/.test(main[0]) || /^请根据情况决定是否回复[^\r\n]*$/.test(main[0]) || main[0] === '[SILENT]') {
+    return main.length === 1 || (main.length === 2 && main[1].startsWith('想分多条消息时用空格分隔'));
+  }
+  return false;
+}
+function splitBridgeReply(text) {
+  const sep = /\r?\n[ \t]*\r?\n[ \t]*/g;
+  let picked = null;
+  for (const m of text.matchAll(sep)) {
+    const tail = text.slice(m.index + m[0].length);
+    if (isBridgeReplyTail(tail)) picked = { body: text.slice(0, m.index), tail };
+  }
+  return picked;
+}
+
 export function extractHumanInputText(raw) {
   const original = String(raw || '').trim();
   if (!original) return '';
@@ -2994,6 +3409,7 @@ export function extractHumanInputText(raw) {
   // 本轮新消息；recent 是旧记录）。只认整行可解析的 JSON，用户正文里伪造
   // 的同名文字被 JSON.stringify 转义，不能冒充真正的信封。
   let snapshotText = '';
+  let sawSnapshot = false;
   const marker = /(?:^|\r?\n)【本次消息快照】[ \t]*\r?\n/g;
   for (const m of original.matchAll(marker)) {
     const from = m.index + m[0].length;
@@ -3003,25 +3419,78 @@ export function extractHumanInputText(raw) {
     try {
       const doc = JSON.parse(line);
       if (!Array.isArray(doc?.messages)) continue;
+      sawSnapshot = true;
       const texts = doc.messages.map((x) => x && typeof x === 'object'
         ? String(x.text ?? x.plain ?? '') : '').map((x) => x.trim()).filter(Boolean);
-      if (texts.length) snapshotText = texts.join('\n');
+      // 合法快照即使 messages 为空也具有权威性：最后一份合法快照说了算，空就是本轮没有新话，
+      // 不能继续往下退回 recent/旧快照或把外壳当原生消息；损坏 JSON 仍不消耗已有合法结果。
+      snapshotText = texts.join('\n');
     } catch {}
   }
-  if (snapshotText) return snapshotText;
+  if (sawSnapshot) return snapshotText;
   // [qq-batch] 非 reserved2 的旧信封：【新消息】后每行「发送者：正文」，到空行结束。
   // 只收这一块，不把后面的方向提示/人设当发言。
-  const batch = original.match(/(?:^|\r?\n)【新消息】[ \t]*\r?\n([\s\S]*?)(?:\r?\n[ \t]*\r?\n|$)/);
-  if (batch) {
-    const lines = batch[1].split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+  // [envelope-footer] 原生 DSH 消息可能恰好也从这五个字开头，甚至引用整段格式。
+  // 旧桥接的批次后面必跟固定回复指令；没有这层包装的普通文本仍原样交回。
+  for (const head of original.matchAll(/(?:^|\r?\n)【新消息】[ \t]*\r?\n/g)) {
+    const rest = original.slice(head.index + head[0].length);
+    const split = splitBridgeReply(rest);
+    if (!split) continue;
+    const lines = split.body.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
       const at = line.search(/[：:]/);
       return at > 0 && at <= 32 ? line.slice(at + 1).trim() : line;
     }).filter(Boolean);
     if (lines.length) return lines.join('\n');
   }
+  // [qq-active] 非 reserved2 的社交活跃/触发回复把上下文、当前一条和回复指令拼在
+  // 同一外层里；当前一条在【群聊上下文】之后的【当前消息】标题后。只能收这块：
+  // 上下文是旧记录，角色卡和尾注是桥接脚手架。原生消息即使自己写了同名标题，
+  // 没有上下文信封也不拆。
+  const groupContext = /(?:^|\r?\n)【群聊上下文】[ \t]*(?=\r?\n|$)/.exec(original);
+  if (groupContext) {
+    const afterContext = groupContext.index + groupContext[0].length;
+    const currentHead = /(?:^|\r?\n)【当前消息】[ \t]*/g;
+    currentHead.lastIndex = afterContext;
+    const current = currentHead.exec(original);
+    if (current) {
+      const rest = original.slice(current.index + current[0].length);
+      // 旧桥接以空行接回复指令；消息正文自己含空行时，寻找后面真正的固定尾注。
+      // 已知尾注不必也出现在未来每个旧版里：找不到时仍只按首空行截止。
+      const reply = splitBridgeReply(rest);
+      let body = reply ? reply.body : rest;
+      if (!reply) {
+        const blank = body.search(/\r?\n[ \t]*\r?\n/);
+        if (blank >= 0) body = body.slice(0, blank);
+      }
+      // 图片提示由桥接追加，不是人打的字。
+      body = body.replace(/\r?\n【图片\/表情】本条消息包含\s*\d+\s*个图片\/表情（消息ID=[^）\r\n]*）。?/gu, '');
+      const lineEnd = body.search(/\r?\n/);
+      const firstLine = lineEnd >= 0 ? body.slice(0, lineEnd) : body;
+      const colon = firstLine.search(/[：:]/);
+      if (colon > 0 && colon <= 64) {
+        const first = firstLine.slice(colon + 1).trim();
+        body = lineEnd >= 0 ? first + body.slice(lineEnd) : first;
+      }
+      body = body.trim();
+      if (body) return body;
+    }
+  }
   // Generated role-card/wake envelope with no current human message (e.g. a
   // proactive reminder): no lexicon or stance target, not the scaffolding.
+  // [bridge-scaffold] 桥接另有几类会投进同一个 role=user 会话的外层：主动搭话、
+  // 群摘要、冷场试探、活跃退场、目的回合、reserved2 主动/提醒等。它们没有“本轮
+  // 新的人类发言”，不能退回整段原文——整份人格、旧聊天或桥接指令里的词会持续
+  // 误命中夸赞/词库/立场。只认 SurfCore 固定且足够长的生成特征；普通原生消息
+  // 即使含【提醒】【情绪】或引用同名标题，也不会被一刀切成空。
   if (original.startsWith('【当前角色】')) return '';
+  if (/(?:^|\r?\n)【群聊摘要】过去一段时间群里发生了这些（你未逐条参与）：/.test(original)) return '';
+  if (/(?:^|\r?\n)【主动搭话】你一直在群里潜水看大家聊天。/.test(original)) return '';
+  if (/(?:^|\r?\n)(?:【自己想起他的时候】\r?\n现在是\s|【做人的底色】你是溯洄)/.test(original)) return '';
+  if (/(?:^|\r?\n)【提醒】你还没有完成回合收尾。请调用 qq_set_wake_config/.test(original)) return '';
+  if (groupContext) {
+    const after = original.slice(groupContext.index + groupContext[0].length);
+    if (/(?:\[SILENT\]|想分多条消息时用空格分隔|之后安静下来。|请回复消息。?|请根据情况决定是否回复。?)/.test(after)) return '';
+  }
   return original;
 }
 
@@ -3033,9 +3502,25 @@ function computeSessionPromptSource(ctx, sessionId) {
     let lastUser = '';
     const users = [];
     for (const message of messages) {
-      const blocks = Array.isArray(message?.content) ? message.content : [];
+      // [content-shapes] DSH 原生是 content 分块数组，最新块为 text；旧宿主 /
+      // 第三方桥接的只读投影可能直接给字符串、分块字符串或 input_text。只做宽进，
+      // 仍只收文本，不把 reasoning、工具调用、图片或其它富块当人话。
       let text = '';
-      for (const b of blocks) if (b && b.type === 'text') text += String(b.text || '');
+      // [empty-shape-fallback] content:[] / '' 是空壳，不应遮蔽同一消息上的非空 parts/text。
+      // 正常非空形态的拼接规则保持原样（相邻文本块直接相连，不改变现有词命中）。
+      for (const field of ['content', 'parts', 'text']) {
+        const content = message?.[field];
+        let candidate = '';
+        if (typeof content === 'string') candidate = content;
+        else {
+          const blocks = Array.isArray(content) ? content : (content && typeof content === 'object' ? [content] : []);
+          for (const b of blocks) {
+            if (typeof b === 'string') { candidate += b; continue; }
+            if (b && (b.type === 'text' || b.type === 'input_text') && typeof b.text === 'string') candidate += b.text;
+          }
+        }
+        if (candidate.trim()) { text = candidate; break; }
+      }
       // [human-source] 只把真正由人输入的消息当作对话内容。DSH 会把
       // runtime-context / ptc-mode / compact-checkpoint / model-selection /
       // repeat-tool-reminder 也投影成 role=user；它们不是用户说的话。以前把
@@ -3136,6 +3621,7 @@ function promptEntries(text, options = {}) {
   return hit.sort((a, b) => normalize(b.term).length - normalize(a.term).length || a.term.localeCompare(b.term));
 }
 function getPromptData(ctx, sessionId) {
+  load();
   const switches = effectiveSwitches(sessionId);
   const source = sessionPromptSource(ctx, sessionId);
   const matchText = pickMatchText(source.text, source.window, source.recent);
@@ -3147,7 +3633,11 @@ function getPromptData(ctx, sessionId) {
   const chatty = !compact && source.text.length <= 200
     && !/(^|\n)#{1,6} |```|^\s*[-*+]\s|^\s*\d+\.\s/m.test(source.text);
   const stance = readStance();
-  const sig = [switches.stance, switches.library, switches.praise, compact, chatty, source.text, source.recent, source.chars, stance.id, stance.mode, stance.mtime, stance.bytes].join('|');
+  const sig = [
+    switches.stance, switches.library, switches.praise, compact, chatty, source.text, source.recent, source.chars,
+    stance.id, stance.mode, stance.mtime, stance.bytes,
+    loadPraise().meta.stamp || '', loadLibraryStore().meta.stamp || '',
+  ].join('|');
   const old = promptDataCache.get(sessionId);
   if (old && old.sig === sig) return old.data;
   // [ask-vs-praise] 问「你怎么看待/如何评价/怎么看 X」或在谈「X 这个词」
@@ -3166,8 +3656,14 @@ function getPromptData(ctx, sessionId) {
   }
   const data = { switches, source, matchText, compact, chatty, question, critical, praiseHits, libraryHits, sessionId };
   try { delete data.__labelModeDone; delete data.__labelModeCache; } catch {}
-  if (promptDataCache.size > 200) promptDataCache.clear();
-  promptDataCache.set(sessionId, { sig, data });
+  // [degraded-no-cache] 只读/暂时写入失败时能读到的初始词库先照常用于本轮，但不把
+  // 这份降级结果钉在缓存里；目录恢复可写后，同一句话下一轮就能落盘并重新取正常快照。
+  if (!storeFailure('base') && !storeFailure('praise') && !storeFailure('library')) {
+    if (promptDataCache.size > 200) promptDataCache.clear();
+    promptDataCache.set(sessionId, { sig, data });
+  } else {
+    promptDataCache.delete(sessionId);
+  }
   return data;
 }
 function praiseText(data) {
@@ -3245,8 +3741,12 @@ function installPromptSections(ctx, agent, sections, owners) {
     // 收不到注入，并在旧实例卸载后一起丢失。对象身份以 owners 记录的为准。
     if (!owners || owners.get(id) === agent) return;
   }
-  const sp = agent.ctx?.systemPrompt || agent.ctx?.get?.('systemPrompt');
-  if (!sp || typeof sp.section !== 'function') return;
+  // [ctx-get] Cordis 对未 inject 服务的属性读取会直接抛错，ctx.get() 才是安全通道。
+  // 有 get 时先用它；只有完全没有 get 的旧/手写上下文才读取同名属性。
+  const sp = typeof agent.ctx?.get === 'function' ? agent.ctx.get('systemPrompt') : agent.ctx?.systemPrompt;
+  const canContext = typeof sp?.context === 'function';
+  const canSection = typeof sp?.section === 'function';
+  if (!sp || (!canContext && !canSection)) return;
   if (sections.has(id)) {
     const disposeOld = sections.get(id);
     sections.delete(id);
@@ -3259,51 +3759,87 @@ function installPromptSections(ctx, agent, sections, owners) {
   // [interpolate] context() 默认也走变量插值：词条内容里只要出现 {{...}}（用户自己录的词、
   // 夸赞词备注都可能带），运行时就会在 prompt 组装阶段抛错，整轮注入直接失效。
   // 这些段落全是插件自己拼的纯文本，必须显式关闭插值。
-  const addDynamic = (spec) => {
+  // [prompt-api] 须同时兼容只有 section() 的旧宿主和只有 context() 的裁剪宿主。
+  // 只有首次注册就失败、尚未留下任何段落时才切换另一套 API；若注册到一半才抛，
+  // 回滚全部已注册段落，不能把残留段落留给宿主或在卸载后泄漏。
+  let dynamicMode = canContext ? 'context' : 'section';
+  let registered = 0;
+  const addDynamic = (spec, preferSection = false) => {
     const safe = { ...spec, interpolate: false };
-    if (typeof sp.context === 'function') return sp.context(safe);
     const { required: _required, ...rest } = safe;
-    return sp.section({ ...rest, interpolate: false });
+    const addSection = () => {
+      const dispose = sp.section({ ...rest, interpolate: false });
+      registered += 1;
+      return dispose;
+    };
+    if (preferSection && canSection) {
+      try {
+        const dispose = addSection();
+        return dispose;
+      } catch (e) {
+        if (registered !== 0 || !canContext) throw e;
+        dynamicMode = 'context';
+      }
+    }
+    if (dynamicMode === 'context') {
+      try {
+        const dispose = sp.context(safe);
+        registered += 1;
+        return dispose;
+      } catch (e) {
+        if (registered !== 0 || !canSection) throw e;
+        dynamicMode = 'section';
+      }
+    }
+    return addSection();
   };
   // [token-opt] 主立场段默认走 context()：topic 模式下它随消息变化，留在 system prompt
   // 会每轮改变系统提示、击穿 DeepSeek 前缀缓存（同 2026-12-04 cache-fix 记录的机制，历史全量重算）。
   // ADL_STANCE_SECTION=on 可回退到 system prompt；老宿主没有 context() 时 addDynamic 也会自动退化。
   const stanceSectionText = () => { try { return stancePromptText(getPromptData(ctx, id)); } catch { return ''; } };
-  disposers.push(STANCE_SECTION_MODE
-    ? sp.section({ name: 'anti-distortion:stance', order: -1000000, interpolate: false, text: stanceSectionText })
-    : addDynamic({ name: 'anti-distortion:stance', order: -999900, required: true, text: stanceSectionText }));
-  // [cache-fix 2026-12-04] 这三段是「按当前这条消息」算出来的（夸赞命中/库命中/拟人提示），
-  // 原来注册成 system-prompt section 且 order 为负（排在系统提示最前面）→ 每换一个词就改一次
-  // 系统提示，DeepSeek 的前缀缓存从改动点之后全部失效，连 80 万 token 的历史一起按 1 元/M 重算。
-  // 实测：小鲸鱼 270 次系统提示构建产生 95 种不同内容，当天 cacheMiss 11.79M ≈ 13.5 元里的 87%。
-  // 改成 systemPrompt.context()：内容一字不改，只是挪到「本轮消息之后的 runtime context」里，
-  // 系统提示从此稳定，缓存不再被击穿；上下文变化时由 agent-loop 的 supersession 自动替换旧快照。
-  // [stance-label] 条件武器：随消息变化，必须走 context()，不能进 system prompt（否则击穿前缀缓存）。
-  disposers.push(addDynamic({
-    name: 'anti-distortion:stance-label',
-    order: -999800,
-    required: true,
-    text: () => { try { return stanceLabelText(getPromptData(ctx, id)); } catch { return ''; } },
-  }));
-  disposers.push(addDynamic({
-    name: 'anti-distortion:praise',
-    order: -999500,
-    required: true,
-    text: () => { try { return praiseText(getPromptData(ctx, id)); } catch { return ''; } },
-  }));
-  disposers.push(addDynamic({
-    name: 'anti-distortion:library',
-    order: -999000,
-    required: true,
-    text: () => { try { return libraryText(getPromptData(ctx, id)); } catch { return ''; } },
-  }));
-  // [plain] 反人机感：约束这段输出怎么落嘴，不涉及使用者的人格设定。
-  disposers.push(addDynamic({
-    name: 'anti-distortion:plain',
-    order: -998000,
-    required: true,
-    text: () => { try { return plainText(getPromptData(ctx, id)); } catch { return ''; } },
-  }));
+  try {
+    disposers.push(addDynamic(
+      STANCE_SECTION_MODE
+        ? { name: 'anti-distortion:stance', order: -1000000, text: stanceSectionText }
+        : { name: 'anti-distortion:stance', order: -999900, required: true, text: stanceSectionText },
+      STANCE_SECTION_MODE,
+    ));
+    // [cache-fix 2026-12-04] 这三段是「按当前这条消息」算出来的（夸赞命中/库命中/拟人提示），
+    // 原来注册成 system-prompt section 且 order 为负（排在系统提示最前面）→ 每换一个词就改一次
+    // 系统提示，DeepSeek 的前缀缓存从改动点之后全部失效，连 80 万 token 的历史一起按 1 元/M 重算。
+    // 实测：小鲸鱼 270 次系统提示构建产生 95 种不同内容，当天 cacheMiss 11.79M ≈ 13.5 元里的 87%。
+    // 改成 systemPrompt.context()：内容一字不改，只是挪到「本轮消息之后的 runtime context」里，
+    // 系统提示从此稳定，缓存不再被击穿；上下文变化时由 agent-loop 的 supersession 自动替换旧快照。
+    // [stance-label] 条件武器：随消息变化，必须走 context()，不能进 system prompt（否则击穿前缀缓存）。
+    disposers.push(addDynamic({
+      name: 'anti-distortion:stance-label',
+      order: -999800,
+      required: true,
+      text: () => { try { return stanceLabelText(getPromptData(ctx, id)); } catch { return ''; } },
+    }));
+    disposers.push(addDynamic({
+      name: 'anti-distortion:praise',
+      order: -999500,
+      required: true,
+      text: () => { try { return praiseText(getPromptData(ctx, id)); } catch { return ''; } },
+    }));
+    disposers.push(addDynamic({
+      name: 'anti-distortion:library',
+      order: -999000,
+      required: true,
+      text: () => { try { return libraryText(getPromptData(ctx, id)); } catch { return ''; } },
+    }));
+    // [plain] 反人机感：约束这段输出怎么落嘴，不涉及使用者的人格设定。
+    disposers.push(addDynamic({
+      name: 'anti-distortion:plain',
+      order: -998000,
+      required: true,
+      text: () => { try { return plainText(getPromptData(ctx, id)); } catch { return ''; } },
+    }));
+  } catch (e) {
+    for (const dispose of disposers) { try { dispose?.(); } catch {} }
+    throw e;
+  }
   if (owners) owners.set(id, agent);
   sections.set(id, () => { for (const d of disposers) { try { d(); } catch {} } });
 }
@@ -3366,7 +3902,9 @@ export function apply(ctx) {
     path: '/api/anti-distortion',
     async handler(req, res, peer) {
       if (!sameHostOrigin(ctx, req)) return sendJson(res, 403, { ok: false, error: '只允许本机同源访问' });
-      const url = new URL(req.url ?? '/', 'http://localhost');
+      let url;
+      try { url = new URL(req.url ?? '/', 'http://localhost'); }
+      catch { return sendJson(res, 400, { ok: false, error: '请求地址无效' }); }
       const route = url.pathname.replace(/^\/api\/anti-distortion/, '') || '/';
       if (req.method !== 'GET' && req.method !== 'HEAD' && !pluginWindowWrite(ctx, req, peer)) {
         return sendJson(res, 403, { ok: false, error: '只允许插件窗口写入：外部 API、脚本和其它插件均为只读' });
@@ -3377,7 +3915,7 @@ export function apply(ctx) {
           const praise = loadPraise();
           return sendJson(res, 200, {
             ok: true,
-            meta: { ...data.meta, praise: data.entries.filter((e) => e.praise).length },
+            meta: { ...data.meta, praise: activePraiseCount() },
             version: 2,
             categories: categoryTree(),
             dataPath: DATA_FILE,
@@ -3393,7 +3931,7 @@ export function apply(ctx) {
         // [portable] 环境自检：新装的人一眼看出「现在能用到什么程度、缺什么、怎么补」。
         if (route === '/env' && req.method === 'GET') {
           const cnt = (file, key) => {
-            try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); const v = j && j[key]; return Array.isArray(v) ? v.length : null; } catch { return null; }
+            try { const j = JSON.parse(stripBom(fs.readFileSync(file, 'utf8'))); const v = j && j[key]; return Array.isArray(v) ? v.length : null; } catch { return null; }
           };
           const size = (file) => { try { return fs.statSync(file).size; } catch { return 0; } };
           const st = readStanceFile();
@@ -3405,7 +3943,7 @@ export function apply(ctx) {
           try { libraryCount = load().entries.length; } catch (e) { libraryError = String(e?.message || e); warnOnce('state-library', '词库条数读取失败', e); }
           let praiseCount = 0;
           let praiseError = '';
-          try { praiseCount = loadPraise().entries.length; } catch (e) { praiseError = String(e?.message || e); warnOnce('state-praise', '夸赞词条读取失败', e); }
+          try { praiseCount = activePraiseCount(); } catch (e) { praiseError = String(e?.message || e); warnOnce('state-praise', '夸赞词条读取失败', e); }
           const sw = effectiveSwitches();
           const items = [
             { k: '立场正文', ok: st.text.trim().length > 1000, v: st.text.trim().length + ' 字' },
@@ -3459,13 +3997,14 @@ export function apply(ctx) {
           // [perf] 原来连续调两次 syncLibraryVectors：第一次已经嵌完并落盘，
           // 第二次除了重读一遍向量文件什么都不做；若两次拿到同一个 in-flight promise，
           // embedded 还会被算成两倍。同步一次就够。
-          const vector = await syncLibraryVectors();
+          // [durable-first] 词条已经原子落盘，HTTP 200 只承诺这件事；慢 embedding 不能让前端误报保存失败。
+          const vector = scheduleVectorSync('library', syncLibraryVectors);
           return sendJson(res, 200, { ok: true, total: result.entries.filter((e) => !e.deleted).length, vector });
         }
         if (route === '/library/delete' && req.method === 'POST') {
           const body = await readBody(req);
           const result = deleteLibrary(body?.term);
-          const vector = await syncLibraryVectors();
+          const vector = scheduleVectorSync('library', syncLibraryVectors);
           return sendJson(res, 200, { ok: true, total: result.entries.filter((e) => !e.deleted).length, vector });
         }
         if (route === '/get' && req.method === 'GET') {
@@ -3610,14 +4149,14 @@ export function apply(ctx) {
         if (route === '/praise/save' && req.method === 'POST') {
           const body = await readBody(req);
           const result = savePraise(body);
-          // [perf] 同 library/save：一次同步足够，第二次纯属重读。
-          const vector = await syncCustomVectors();
+          // [durable-first] 同 library/save：保存/删除成功即返回，向量回填后台排空，失败不冒充主数据失败。
+          const vector = scheduleVectorSync('praise', syncCustomVectors);
           return sendJson(res, 200, { ok: true, total: result.entries.filter((e) => !e.deleted).length, vector });
         }
         if (route === '/praise/delete' && req.method === 'POST') {
           const body = await readBody(req);
           const result = deletePraise(body?.term);
-          const vector = await syncCustomVectors();
+          const vector = scheduleVectorSync('praise', syncCustomVectors);
           return sendJson(res, 200, { ok: true, total: result.entries.filter((e) => !e.deleted).length, vector });
         }
         if (route === '/debug' && req.method === 'GET') {
@@ -3628,7 +4167,7 @@ export function apply(ctx) {
           const praise = loadPraise();
           return sendJson(res, 200, {
             ok: true,
-            meta: { ...data.meta, praise: praise.entries.length },
+            meta: { ...data.meta, praise: activePraiseCount() },
             categoryCount: data.categories.size,
             dataPath: DATA_FILE,
             praisePath: PRAISE_FILE,
@@ -3677,4 +4216,24 @@ export const __test = {
   promptEntries,
   getPromptData,
   computeSessionPromptSource,
+  loadVectors,
+  loadCustomVectors,
+  loadLibraryVectors,
+  readBody,
+  readStanceStore,
+  writeStanceStore,
+  readStance,
+  readStanceFile,
+  effectiveSwitches,
+  clearQueryCaches,
+  syncCustomVectors,
+  syncLibraryVectors,
+  semanticSearch,
+  stanceEmbed,
+  search,
+  praiseList,
+  activePraiseCount,
+  normalizeVec,
+  validEmbedding,
+  isBridgeReplyTail,
 };

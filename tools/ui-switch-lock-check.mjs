@@ -100,7 +100,7 @@ test('保存串行：快速连点锁定/单会话或锁定后立刻批量都不�
   assert.match(client, /toggleLock\(id\) \{\s*if \(!beginScopeWrite\('正在保存锁定状态…'\)\) return;/);
   assert.equal((client.match(/if \(scopeWriteRef\.current\) return;/g) || []).length, 2); // toggleSession、setAll：在乐观更新之前拦
   assert.equal((client.match(/finally \{ endScopeWrite\(\); \}/g) || []).length, 4); // 四个写路径成功/失败都释放
-  assert.match(client, /setSwitchMsg\('锁定切换失败：' \+ e\.message\);\s*await loadSwitchDoc\(\);\s*\} finally \{ endScopeWrite\(\); \}/);
+  assert.match(client, /setSwitchMsg\('锁定切换失败：' \+ e\.message\);\s*await loadSwitchDoc\(true\);\s*\} finally \{ endScopeWrite\(\); \}/);
 });
 
 let pass = 0;

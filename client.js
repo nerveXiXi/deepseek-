@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     const API = '/api/anti-distortion';
     const PAGE = 30;
     const PRAISE_PAGE = 40;
-    const PLUGIN_VERSION = '1.6.2';
+    const PLUGIN_VERSION = '1.6.3';
     const RELEASE_URL = 'https://github.com/nerveXiXi/deepseek-';
 
     // [render-opt] 轮询和切页时，接口返回的对象每次都是新引用，React 无法判断内容有没有变，
@@ -394,6 +394,7 @@ function ToggleSquare(props) {
       const [libMsg, setLibMsg] = useState('');
       const [libMsgKind, setLibMsgKind] = useState('ok');
       const [leafTerms, setLeafTerms] = useState({});
+      const [treeEpoch, setTreeEpoch] = useState(0); // [leaf-refresh] 写后清空叶子缓存时重建树，避免已展开叶子停在空列表
       const [leafLoading, setLeafLoading] = useState('');
       const [activePath, setActivePath] = useState('');
       const [globalSwitches, setGlobalSwitches] = useState({ stance: false, library: false, praise: false });
@@ -406,6 +407,11 @@ function ToggleSquare(props) {
       const [sessionFilter, setSessionFilter] = useState('');
       const listSeq = useRef(0);
       const scopeWriteRef = useRef(false);   // [scope-serial] 同步闸：state更新前的快速连点也不能并发改开关/锁定
+      const switchDocSeq = useRef(0);   // [stale-read] 晚到的开关 GET 不得盖掉已完成的写入或新一次读取
+      const sessionsSeq = useRef(0);
+      const praiseSeq = useRef(0);
+      const stanceSeq = useRef(0);
+      const statsSeq = useRef(0);
       const lastListKey = useRef('');   // [render-opt] 同一个搜索条件只打一次接口，来回切页不重复请求
       const titleAsked = useRef(new Set());
       const detailSeq = useRef(0);
@@ -427,12 +433,13 @@ function ToggleSquare(props) {
         setBusy(true); setError('');
         try {
           const d = await get('/list?q=' + encodeURIComponent(query) + '&category=' + encodeURIComponent(cat) + '&limit=' + PAGE + '&offset=' + off);
-          if (seq !== listSeq.current) return;
+          if (seq !== listSeq.current) return false;
           const nextItems = d.items || [];
           setItems((prev) => (sameJson(prev, nextItems) ? prev : nextItems));
           setTotal((prev) => (prev === (d.total || 0) ? prev : (d.total || 0)));
           setOffset((prev) => (prev === (off || 0) ? prev : (off || 0)));
-        } catch (e) { if (seq === listSeq.current) setError('读取词库失败：' + e.message); }
+          return true;
+        } catch (e) { if (seq === listSeq.current) setError('读取词库失败：' + e.message); return false; }
         finally { if (seq === listSeq.current) setBusy(false); }
       }, []);
 
@@ -459,16 +466,20 @@ function ToggleSquare(props) {
       }
 
       const loadStance = useCallback(async () => {
+        const seq = ++stanceSeq.current;
         setStanceBusy(true);
-        try { setStanceData(await get('/stance')); }
-        catch (e) { setError('读取立场失败：' + e.message); }
-        finally { setStanceBusy(false); }
+        try {
+          const d = await get('/stance');
+          if (seq === stanceSeq.current) setStanceData(d);
+        } catch (e) { if (seq === stanceSeq.current) setError('读取立场失败：' + e.message); }
+        finally { if (seq === stanceSeq.current) setStanceBusy(false); }
       }, []);
 
       async function switchStanceMode() {
         const cur = stanceData?.mode === 'global' ? 'global' : 'topic';
         const next = cur === 'global' ? 'topic' : 'global';
         setStanceMsg('');
+        stanceSeq.current++; // 作废切换前发出的读取；乐观状态先保留到 POST 完成后的新读取
         setStanceData((prev) => prev ? { ...prev, mode: next } : prev);
         try {
           await post('/stance/mode', { mode: next });
@@ -485,6 +496,7 @@ function ToggleSquare(props) {
         const item = (stanceData?.stances || []).find((s) => s.id === id);
         if (!item) return;
         setStanceMsg('');
+        stanceSeq.current++;
         setStanceData((prev) => prev ? { ...prev, selectedId: id, id: item.id, name: item.name, text: item.text } : prev);
         try {
           await post('/stance/select', { id });
@@ -553,8 +565,10 @@ function ToggleSquare(props) {
       }
 
       const loadSessions = useCallback(async () => {
+        const seq = ++sessionsSeq.current;
         try {
           const d = await get('/sessions');
+          if (seq !== sessionsSeq.current) return;
           // [shape] 渲染层直接读 w.sessions.length：服务端某个工作区缺这个字段就整页白屏。
           const nextWs = (d.workspaces || []).map((w) => ({
             ...w,
@@ -567,6 +581,7 @@ function ToggleSquare(props) {
           const missing = [...new Set(ids)].filter((id) => !titleAsked.current.has(id)).slice(0, 200);
           if (!missing.length) return;
           const titles = await get('/titles?ids=' + encodeURIComponent(missing.join(',')));
+          if (seq !== sessionsSeq.current) return;
           const map = titles?.titles || {};
           for (const id of missing) if (map[id]) titleAsked.current.add(id);
           if (Object.keys(map).length) {
@@ -578,9 +593,12 @@ function ToggleSquare(props) {
         } catch {}
       }, []);
 
-      const loadSwitchDoc = useCallback(async () => {
+      const loadSwitchDoc = useCallback(async (force = false) => {
+        if (scopeWriteRef.current && !force) return;
+        const seq = ++switchDocSeq.current;
         try {
           const d = await get('/switches');
+          if (seq !== switchDocSeq.current) return;
           const nextGlobal = d.global || d.switches || { stance: false, library: false, praise: false };
           setGlobalSwitches((prev) => (sameJson(prev, nextGlobal) ? prev : nextGlobal));
           if (d.sessions) setSessionSwitches((prev) => (sameJson(prev, d.sessions) ? prev : d.sessions));
@@ -589,16 +607,19 @@ function ToggleSquare(props) {
       }, []);
 
       const loadPraise = useCallback(async (query) => {
+        const seq = ++praiseSeq.current;
         try {
           const d = await get('/praise?q=' + encodeURIComponent(query || ''));
+          if (seq !== praiseSeq.current) return;
           const nextPraise = d.items || [];
           setPraiseItems((prev) => (sameJson(prev, nextPraise) ? prev : nextPraise));
-        } catch (e) { setError('读取夸赞词失败：' + e.message); }
+          // [page-clamp] 删掉最后一页最后一条后不能留在越界空页。
+          setPraisePage((prev) => Math.min(prev, Math.max(0, Math.ceil(nextPraise.length / PRAISE_PAGE) - 1)));
+        } catch (e) { if (seq === praiseSeq.current) setError('读取夸赞词失败：' + e.message); }
       }, []);
 
       useEffect(() => {
-        get('/state').then((d) => { setStats(d); setCats(d.categories || []); })
-          .catch((e) => setError('读取状态失败：' + e.message));
+        refreshStats().then((d) => { if (!d) setError('读取状态失败'); });
         get('/env').then(setEnvInfo).catch(() => {});   // [portable] 自检失败不挡页面
         loadPraise('');
         loadSessions();
@@ -617,7 +638,9 @@ function ToggleSquare(props) {
         // 现在同一组 q+category 只查一次；改条件或点搜索会重置这个标记。
         const key = q + '|' + category;
         if (lastListKey.current === key) return undefined;
-        const timer = setTimeout(() => { lastListKey.current = key; loadList(q, category, 0); }, 120);
+        const timer = setTimeout(() => {
+          loadList(q, category, 0).then((ok) => { if (ok) lastListKey.current = key; });
+        }, 120);
         return () => clearTimeout(timer);
       }, [q, category, tab, loadList]);
 
@@ -664,11 +687,14 @@ function ToggleSquare(props) {
       }
 
       async function refreshStats() {
+        const seq = ++statsSeq.current;
         try {
           const d = await get('/state');
+          if (seq !== statsSeq.current) return null;
           setStats(d);
           setCats(d.categories || []);
-        } catch {}
+          return d;
+        } catch { return null; }
       }
 
       function effectiveFor(id) {
@@ -678,6 +704,8 @@ function ToggleSquare(props) {
       function beginScopeWrite(notice) {
         if (scopeWriteRef.current) return false;
         scopeWriteRef.current = true;
+        // 同步作废写入前已发出的 GET：轮询旧值即使晚到也不能把成功的新开关盖回去。
+        switchDocSeq.current++;
         setSwitchBusy(true);
         setSwitchMsg(notice || '正在保存…');
         return true;
@@ -697,7 +725,7 @@ function ToggleSquare(props) {
           setSwitchMsg('已更新，桥接最迟约 2 秒后生效');
         } catch (e) {
           setSwitchMsg('切换失败：' + e.message);
-          await loadSwitchDoc();
+          await loadSwitchDoc(true);
         } finally { endScopeWrite(); }
       }
 
@@ -746,7 +774,7 @@ function ToggleSquare(props) {
           setSwitchMsg(ids.length < rows.length ? '已更新全部未锁定会话；锁定会话已跳过' : '已更新全部会话，桥接约 2 秒后生效');
         } catch (e) {
           setSwitchMsg('切换失败：' + e.message);
-          await loadSwitchDoc();
+          await loadSwitchDoc(true);
         } finally { endScopeWrite(); }
       }
 
@@ -768,7 +796,7 @@ function ToggleSquare(props) {
           setSwitchMsg(ids.length < allIds.length ? '已更新当前工作区的未锁定会话；锁定会话已跳过' : '已更新当前工作区，桥接约 2 秒后生效');
         } catch (e) {
           setSwitchMsg('切换失败：' + e.message);
-          await loadSwitchDoc();
+          await loadSwitchDoc(true);
         } finally { endScopeWrite(); }
       }
 
@@ -806,7 +834,7 @@ function ToggleSquare(props) {
           setSwitchMsg(value ? '已锁定：批量开关不会再改这个会话' : '已解锁');
         } catch (e) {
           setSwitchMsg('锁定切换失败：' + e.message);
-          await loadSwitchDoc();
+          await loadSwitchDoc(true);
         } finally { endScopeWrite(); }
       }
 
@@ -922,10 +950,14 @@ function ToggleSquare(props) {
       async function afterWrite() {
         // [cache] 分类树的叶子缓存和统计数字都是按旧词库算的：改完不失效，
         // 刚保存的词在「分类」页里看不到，统计还停在旧数字。
-        setLeafTerms({});
+        setLeafTerms({}); setTreeEpoch((n) => n + 1);
         setActivePath('');
-        await refreshStats();
-        await loadList(q, category, offset);
+        const d = await refreshStats();
+        let off = offset;
+        const totalNow = Number(d?.meta?.total);
+        if (Number.isFinite(totalNow) && totalNow >= 0 && off > 0 && off >= totalNow) off = Math.max(0, Math.floor((Math.max(1, totalNow) - 1) / PAGE) * PAGE);
+        if (off !== offset) setOffset(off);
+        await loadList(q, category, off);
       }
 
       const topCats = useMemo(() => (cats || []).map((c) => c.name), [cats]);
@@ -1117,7 +1149,7 @@ function ToggleSquare(props) {
           h('div', { className: 'adl-note' }, '三级分类都可以折叠；点第三级会展开词条，点词条看详情。'),
           h('div', { className: 'adl-main' },
             h('div', { className: 'adl-tree' }, (cats || []).map((a) => h(CategoryNode, {
-              key: a.name, node: a, path: [a.name], level: 0,
+              key: treeEpoch + ':' + a.name, node: a, path: [a.name], level: 0,
               terms: leafTerms, loadingPath: leafLoading, activePath,
               onLeaf: openLeaf, onTerm: openTerm,
             }))),
