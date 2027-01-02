@@ -344,7 +344,7 @@ try {
   // ── 前端异步防护：静态契约检查（真实浏览器渲染不在本工具中模拟） ──────────
   {
     const client = fs.readFileSync(path.join(root, 'client.js'), 'utf8');
-    check(/const PLUGIN_VERSION = '1\.6\.4';/.test(client), '前端版本号同步为 1.6.4');
+    check(/const PLUGIN_VERSION = '1\.6\.5';/.test(client), '前端版本号同步为 1.6.5');
     for (const ref of ['switchDocSeq', 'sessionsSeq', 'praiseSeq', 'stanceSeq', 'statsSeq']) check(client.includes('const ' + ref + ' = useRef(0);'), '前端含最新请求序号 ' + ref);
     check(/if \(scopeWriteRef\.current && !force\) return;[\s\S]{0,100}const seq = \+\+switchDocSeq\.current;/.test(client), '开关轮询受写闸约束且只接受最新 GET');
     check(/switchDocSeq\.current\+\+;[\s\S]{0,100}setSwitchBusy\(true\);/.test(client), '开始写同步作废已发轮询');

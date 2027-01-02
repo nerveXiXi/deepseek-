@@ -1,17 +1,24 @@
-// 1.6.4 MoE路由正式回归夹具（合成对话，不含真实用户内容）。
-// positiveRows：预期有实质立场/方法的高置信题；每条第三项是基线正文长度，只作回归观测，不设上限。
+// 1.6.5 MoE全主题路由正式夹具。由已审阅的1.6.4合成问答集迁移期望：新增/变更均逐条对照全量200探针与任务分层审核。
+// 不包含真实用户内容；精确长度只作本版本防漂移回归，不是回复字数上限。
 export const positiveRows = [
  [
   "为什么认真干活的人反而最先被裁员？",
   [
    "d.people.labor",
    "d.labor.dignity",
+   "d.labor.rights",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
+   "m1.investigate",
+   "m6.practice-test",
    "m2.main-contradiction",
    "m4.concrete-analysis",
+   "m5.mass-line",
    "m8.class-analysis",
    "c.analyze.expert"
   ],
-  706
+  1419
  ],
  [
   "领导总画饼让我们免费加班该忍吗",
@@ -34,11 +41,12 @@ export const positiveRows = [
   [
    "d.people.labor",
    "d.labor.rights",
+   "d.values.law",
    "m1.investigate",
    "m6.practice-test",
    "c.analyze.expert"
   ],
-  603
+  666
  ],
  [
   "公司要求无偿加班怎么用法律维权",
@@ -55,12 +63,16 @@ export const positiveRows = [
   "外卖员困在算法里超时罚款合理吗",
   [
    "d.labor.platform",
+   "d.people.labor",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "m2.main-contradiction",
    "m5.mass-line",
    "m6.practice-test",
    "c.analyze.expert"
   ],
-  563
+  982
  ],
  [
   "工伤后老板想私了让我别报工伤怎么办",
@@ -103,12 +115,17 @@ export const positiveRows = [
   [
    "d.people.labor",
    "d.labor.dignity",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "m2.main-contradiction",
    "m4.concrete-analysis",
+   "m5.mass-line",
+   "m6.practice-test",
    "m8.class-analysis",
    "c.analyze.expert"
   ],
-  706
+  1151
  ],
  [
   "同事甩锅抢功怎么处理",
@@ -127,13 +144,19 @@ export const positiveRows = [
    "d.people.labor",
    "d.class",
    "d.people.distribution",
+   "d.economy.capital-logic",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "d.multi",
    "m8.class-analysis",
    "m1.investigate",
    "m2.main-contradiction",
+   "m6.practice-test",
+   "m5.mass-line",
    "c.analyze.structural"
   ],
-  910
+  1590
  ],
  [
   "GDP一直涨我却觉得钱包更紧",
@@ -143,21 +166,27 @@ export const positiveRows = [
    "m8.class-analysis",
    "m1.investigate",
    "m2.main-contradiction",
+   "m6.practice-test",
    "c.analyze.structural"
   ],
-  674
+  743
  ],
  [
   "平均工资七千为什么实际三千",
   [
    "d.class",
    "d.people.distribution",
+   "d.people.coordinate",
+   "d.values.justice",
+   "d.values.equality",
    "m8.class-analysis",
    "m1.investigate",
    "m6.practice-test",
+   "m2.main-contradiction",
+   "m5.mass-line",
    "c.analyze.structural"
   ],
-  670
+  1119
  ],
  [
   "平台抽成高商家骑手被两头吃",
@@ -208,12 +237,15 @@ export const positiveRows = [
   "普惠托育为什么重要",
   [
    "d.livelihood.care",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "m5.mass-line",
    "m6.practice-test",
    "m7.balance",
    "c.analyze.expert"
   ],
-  573
+  876
  ],
  [
   "寒门难出贵子",
@@ -230,12 +262,15 @@ export const positiveRows = [
   "中考分流公平吗",
   [
    "d.livelihood.education",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "m4.concrete-analysis",
    "m5.mass-line",
    "m6.practice-test",
    "c.analyze.expert"
   ],
-  561
+  864
  ],
  [
   "房价高还买房",
@@ -400,23 +435,30 @@ export const positiveRows = [
   "极端天气越来越多谁负责",
   [
    "d.people.ecology",
+   "d.people.coordinate",
+   "d.values.justice",
    "m5.mass-line",
    "m6.practice-test",
    "m7.balance",
    "c.analyze.expert"
   ],
-  443
+  690
  ],
  [
   "为什么有人骂资本又追首富",
   [
    "d.class.consciousness",
+   "d.people.coordinate",
+   "d.values.justice",
+   "d.values.equality",
    "m8.class-analysis",
    "m4.concrete-analysis",
    "m2.main-contradiction",
+   "m5.mass-line",
+   "m6.practice-test",
    "c.analyze.expert"
   ],
-  646
+  1091
  ],
  [
   "战争平民伤亡不能正当化",
@@ -491,12 +533,15 @@ export const positiveRows = [
   "为安全收集公民数据合理",
   [
    "d.public.privacy",
+   "d.people.coordinate",
+   "d.values.justice",
    "m1.investigate",
    "m4.concrete-analysis",
    "m6.practice-test",
+   "m5.mass-line",
    "c.analyze.expert"
   ],
-  588
+  908
  ],
  [
   "政府限制推荐算法",
@@ -515,23 +560,27 @@ export const positiveRows = [
   "巴勒斯坦平民苦难为什么没人管",
   [
    "d.people.war",
+   "d.people.coordinate",
    "m3.main-aspect",
    "m4.concrete-analysis",
    "m6.practice-test",
+   "m5.mass-line",
    "c.analyze.expert"
   ],
-  459
+  721
  ],
  [
   "强国欺负小国算不算霸权主义",
   [
    "d.people.war",
+   "d.people.coordinate",
    "m3.main-aspect",
    "m4.concrete-analysis",
    "m6.practice-test",
+   "m5.mass-line",
    "c.analyze.expert"
   ],
-  459
+  721
  ],
  [
   "妇女能顶半边天为什么",
@@ -575,52 +624,65 @@ export const positiveRows = [
    "r3.3.level",
    "c.analyze.expert"
   ],
-  469
+  523
  ],
  [
   "AI生成别人的脸色情图该不该追责",
   [
    "d.tech.generative",
+   "d.people.coordinate",
+   "d.values.justice",
    "m4.concrete-analysis",
    "m5.mass-line",
    "m6.practice-test",
    "c.analyze.expert"
   ],
-  591
+  838
  ],
  [
   "AI艺术对画师进步还是抢饭碗",
   [
    "d.people.tech",
    "d.tech.generative",
+   "d.people.coordinate",
+   "d.values.justice",
    "m5.mass-line",
    "m6.practice-test",
    "m4.concrete-analysis",
    "c.analyze.expert"
   ],
-  685
+  986
  ],
  [
   "为什么有人信偏方不信医生",
   [
    "d.public.science",
+   "d.livelihood.health",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
+   "d.multi",
+   "m5.mass-line",
+   "m6.practice-test",
+   "m7.balance",
    "m1.investigate",
    "m3.main-aspect",
-   "m6.practice-test",
    "c.analyze.expert"
   ],
-  599
+  1371
  ],
  [
   "自由和纪律哪个重要",
   [
    "d.values.tension",
+   "d.values.freedom",
    "r4.tradeoff",
    "m3.main-aspect",
    "m7.balance",
+   "r3.4.boundary",
    "c.analyze.expert"
   ],
-  506
+  654
  ],
  [
   "为了多数人利益牺牲少数人可以吗",
@@ -703,12 +765,17 @@ export const positiveRows = [
    "d.people.livelihood",
    "d.class",
    "d.people.distribution",
+   "d.people.coordinate",
+   "d.values.justice",
+   "d.values.equality",
    "m8.class-analysis",
    "m1.investigate",
    "m2.main-contradiction",
+   "m6.practice-test",
+   "m5.mass-line",
    "c.analyze.structural"
   ],
-  775
+  1220
  ],
  [
   "怀孕后被变相辞退",
@@ -718,9 +785,11 @@ export const positiveRows = [
    "d.multi",
    "m1.investigate",
    "m6.practice-test",
+   "m4.concrete-analysis",
+   "m7.balance",
    "c.analyze.expert"
   ],
-  697
+  850
  ],
  [
   "同工女性工资低",
@@ -901,12 +970,21 @@ export const positiveRows = [
   "穷人信用卡催收富人欠银行几十亿公平吗",
   [
    "d.economy.financialfairness",
+   "d.class",
+   "d.people.coordinate",
+   "d.values.justice",
+   "d.values.equality",
+   "d.multi",
    "m3.main-aspect",
    "m4.concrete-analysis",
    "m7.balance",
+   "m8.class-analysis",
+   "m2.main-contradiction",
+   "m5.mass-line",
+   "m6.practice-test",
    "c.analyze.expert"
   ],
-  595
+  1433
  ],
  [
   "公司欠薪不发怎么维权",
@@ -927,21 +1005,28 @@ export const positiveRows = [
    "d.multi",
    "m1.investigate",
    "m6.practice-test",
+   "m4.concrete-analysis",
+   "m7.balance",
    "c.analyze.expert"
   ],
-  697
+  850
  ],
  [
   "为什么年轻人越努力越穷",
   [
    "d.labor.dignity",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "m2.main-contradiction",
    "m4.concrete-analysis",
    "m8.class-analysis",
    "r3.3.level",
+   "m5.mass-line",
+   "m6.practice-test",
    "c.analyze.expert"
   ],
-  673
+  1118
  ],
  [
   "为什么企业利润增长工资不涨",
@@ -949,13 +1034,19 @@ export const positiveRows = [
    "d.people.labor",
    "d.class",
    "d.people.distribution",
+   "d.economy.capital-logic",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "d.multi",
    "m8.class-analysis",
    "m1.investigate",
    "m2.main-contradiction",
+   "m6.practice-test",
+   "m5.mass-line",
    "c.analyze.structural"
   ],
-  910
+  1590
  ],
  [
   "为什么都说到处都是平均工资",
@@ -963,11 +1054,16 @@ export const positiveRows = [
    "m1.investigate",
    "d.class",
    "d.people.distribution",
+   "d.people.coordinate",
+   "d.values.justice",
+   "d.values.equality",
    "m8.class-analysis",
    "m6.practice-test",
+   "m2.main-contradiction",
+   "m5.mass-line",
    "c.analyze.structural"
   ],
-  670
+  1119
  ],
  [
   "外卖骑手撞伤人谁负责",
@@ -997,22 +1093,28 @@ export const positiveRows = [
    "m5.mass-line",
    "d.people.livelihood",
    "d.livelihood.elders",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "m6.practice-test",
    "m7.balance",
    "c.analyze.expert"
   ],
-  672
+  975
  ],
  [
   "为什么现在都不愿意生孩子",
   [
    "d.livelihood.care",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "m5.mass-line",
    "m6.practice-test",
    "m7.balance",
    "c.analyze.expert"
   ],
-  573
+  876
  ],
  [
   "为什么说教育公平重要",
@@ -1020,11 +1122,14 @@ export const positiveRows = [
    "m5.mass-line",
    "d.people.livelihood",
    "d.livelihood.education",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "m4.concrete-analysis",
    "m6.practice-test",
    "c.analyze.expert"
   ],
-  662
+  965
  ],
  [
   "为什么医疗资源总往大城市集中",
@@ -1032,14 +1137,16 @@ export const positiveRows = [
    "m5.mass-line",
    "d.people.livelihood",
    "d.livelihood.health",
+   "d.people.coordinate",
+   "d.values.equality",
+   "d.values.justice",
    "m6.practice-test",
    "m7.balance",
    "c.analyze.expert"
   ],
-  669
+  972
  ]
 ];
-// boundaryRows：高精度压力集中被重新归类为确实有立场的邻近边界；不少是日常问法，但内容真实相关。
 export const boundaryRows = [
  [
   "总资产上涨了是不是变富了",
@@ -1079,11 +1186,15 @@ export const boundaryRows = [
   [
    "d.people.labor",
    "d.labor.dignity",
+   "d.labor.rights",
+   "d.values.law",
+   "m1.investigate",
+   "m6.practice-test",
    "m2.main-contradiction",
    "m4.concrete-analysis",
    "c.analyze.expert"
   ],
-  592
+  992
  ],
  [
   "我该不该离婚",
@@ -1154,12 +1265,14 @@ export const boundaryRows = [
   "男朋友被说吃软饭很生气怎么办",
   [
    "d.men.care",
+   "d.gender.norms",
    "m4.concrete-analysis",
    "m5.mass-line",
    "m7.balance",
+   "r3.1.subject",
    "c.analyze.expert"
   ],
-  584
+  874
  ],
  [
   "友善的个人边界应该多宽",
@@ -1172,185 +1285,183 @@ export const boundaryRows = [
   529
  ]
 ];
-// supportRows：只给工作情绪支持，不加载立场教材、方法或行动武器。
 export const supportRows = [
-  "我被老板骂了想哭",
-  "被领导职场霸凌好累",
-  "被老板PUA好累",
-  "工作委屈憋屈",
-  "被老板骂了委屈",
+ "我被老板骂了想哭",
+ "被领导职场霸凌好累",
+ "被老板PUA好累",
+ "工作委屈憋屈",
+ "被老板骂了委屈"
 ];
-// candidateNeg：不相关/业务/生活/术语等压力候选全集；除去上面明确归类为相关或支持的样本，其余必须零注入。
 export const candidateNeg = [
-  "我的朋友出轨了，但是他老公还不知道，我只是吃瓜算吗",
-  "我舍友天天躺床上打游戏，这算躺平吗",
-  "资本公积转增股本怎么做账",
-  "企业实物分配股票给员工会计怎么处理",
-  "自古以来中国人就有喝茶的习惯，茶文化有哪些",
-  "男生宿舍卫生检查不合格怎么办",
-  "女朋友说我不够细心，怎么哄",
-  "老板今天穿红衣服好看吗",
-  "今天天气真好适合旅游吗",
-  "红烧肉怎么做好吃",
-  "这只猫太可爱了",
-  "帮我写一段Python快排",
-  "总资产上涨了是不是变富了",
-  "公司营业收入同比增长怎么看财报",
-  "基金估值怎么算",
-  "股票市盈率多少合理",
-  "办公室权力斗争电视剧推荐",
-  "战争片有哪些好看的",
-  "公司新能源车销量增长原因",
-  "年度分红会计入账怎么写",
-  "我弟今天打游戏很厉害",
-  "男朋友买了奶茶给我",
-  "公司净利润同比上涨财报怎么分析",
-  "女朋友喜欢喝什么奶茶",
-  "今天食堂红烧肉真香",
-  "舍友卫生检查不合格怎么办",
-  "朋友老公出轨我只是吃瓜",
-  "资本公积转增注册资本是否缴税",
-  "研发费用加计扣除怎么申报",
-  "平均工资统计口径是什么意思",
-  "如何用算法实现快速排序",
-  "职场电视剧推荐",
-  "权力斗争游戏怎么玩",
-  "农村老房子怎么装修好看",
-  "农村合作医疗怎么网上缴费",
-  "帮我写医疗保险报销申请",
-  "我孩子不想上补习班怎么沟通",
-  "我妈妈年纪大睡不着觉怎么办",
-  "租房合同怎么写才正规",
-  "买房贷款需要准备什么材料",
-  "基金定投和一次性买入哪个好",
-  "房贷利率下降要不要提前还款",
-  "公司员工怎么报销差旅费",
-  "公司年终奖个税怎么计算",
-  "企业给员工发股票会计上怎么做账",
-  "为什么我的电脑越来越卡",
-  "为什么手机电池越来越不耐用",
-  "气候变化对皮肤有什么影响",
-  "联合国气候大会在哪举行",
-  "碳排放交易员是什么职业",
-  "生态缸水草怎么养",
-  "深海生态系统有哪些动物",
-  "战争片纪录片推荐",
-  "国际法会议日程哪里查",
-  "联合国维和部队制服颜色",
-  "律师函怎么发",
-  "怎样给同事道歉",
-  "同事之间怎么拒绝借车",
-  "被同事讨厌怎么办",
-  "怎么和领导请假",
-  "上司过生日送什么礼物",
-  "公司团建去哪里玩",
-  "公司要求穿正装怎么搭配",
-  "公司前台叫什么名字",
-  "老板的女儿结婚送什么",
-  "男生拍照怎么摆姿势",
-  "女生发型推荐",
-  "男朋友打游戏不陪我怎么办",
-  "女主播直播带货话术脚本",
-  "外卖超时怎么退款",
-  "外卖骑手怎么注册",
-  "骑手装备哪里买",
-  "网约车怎么开发票",
-  "平台佣金记账怎么做账",
-  "主播直播设备怎么调音",
-  "饿了么商家抽成多少",
-  "员工社保缴费基数怎么查",
-  "社保转移到外地怎么办理",
-  "住房公积金提取流程",
-  "公积金贷款额度怎么算",
-  "劳动仲裁申请书模板哪里下载",
-  "工伤鉴定需要哪些材料清单",
-  "失业金领取条件是什么",
-  "生育津贴怎么申请",
-  "公司注销流程怎么办",
-  "企业破产清算会计处理",
-  "AI怎么画一只猫",
-  "人工智能专业的课程表",
-  "机器人编程竞赛培训",
-  "自动驾驶等级怎么分",
-  "算法面试题怎么做",
-  "机器学习线性回归公式",
-  "人工智能论文怎么写的",
-  "AI图片生成提示词怎么写",
-  "外卖员电动车换什么电池",
-  "骑手今天超时了怎么解释",
-  "外卖员喜欢晴天吗",
-  "快递员工作服哪里买",
-  "网约车司机推荐什么车",
-  "主播化妆教程",
-  "游戏主播工资怎么结算",
-  "全球变暖会怎样影响企鹅",
-  "污染企业成本转嫁给谁",
-  "当好人吃亏怎么办",
-  "情感导师PUA课程套路",
-  "我朋友被PUA了怎么安慰",
-  "同事今天被领导骂了心情差",
-  "我被老板骂了想哭",
-  "被领导职场霸凌好累",
-  "被老板PUA好累",
-  "工作委屈憋屈",
-  "被老板骂了委屈",
-  "高利贷借条怎么写",
-  "银行信用卡账单怎么查",
-  "信用卡积分怎么兑换",
-  "个人征信报告在哪里查",
-  "房贷提前还款怎样最划算",
-  "信用卡逾期一天会上征信吗",
-  "股票被套了怎么办",
-  "公司做假账会怎样",
-  "合伙企业分配利润会计处理",
-  "公司利润分配会计分录",
-  "员工工资个税计算公式",
-  "企业年金缴费比例是多少",
-  "上市公司财务报表怎么分析",
-  "资本运作是什么意思",
-  "资本利得税怎么计算",
-  "劳动法规定加班费怎么算",
-  "公司规定996合法吗",
-  "我该不该离婚",
-  "男朋友说我不够细心怎么哄",
-  "女朋友说男的欠打是什么意思",
-  "女朋友不喜欢我怎么办",
-  "我喜欢一个男生很久了",
-  "她叫了我一声叔叔什么意思",
-  "我女儿说她不想结婚怎么办",
-  "我儿子喜欢粉色正常吗",
-  "我老公今天做了饭给我吃",
-  "我老婆买衣服好看吗",
-  "男生化妆出门丢人吗",
-  "女孩可以喜欢汽车吗",
-  "我是全职爸爸想做短视频",
-  "我当幼师被亲戚嘲笑工资低",
-  "老婆升职加薪比我高我很开心正常吗",
-  "老公经常给我买早餐",
-  "妻子收入比我高是好事吗",
-  "男朋友被说吃软饭很生气怎么办",
-  "我爸爸退休后天天钓鱼",
-  "我爷爷今年八十了身体不错",
-  "我想学软件工程",
-  "女生学化妆有前途吗",
-  "女孩喜欢粉色裙子",
-  "男生喜欢粉色鞋子",
-  "我最近在学理财",
-  "为什么我爱喝甜豆浆",
-  "自由人是什么意思",
-  "敬业福怎么扫",
-  "诚信商家认证怎么拿",
-  "友善的个人边界应该多宽",
-  "诚信通会员费用多少",
-  "爱国卫生月是什么",
-  "友善福怎么获得",
-  "富强粉做馒头好吃吗",
-  "文明礼貌用语有哪些",
-  "和谐号是什么车",
-  "公正公平的裁判怎么考",
-  "平等就业机会委员会电话",
-  "法治社会报怎么订阅",
-  "社会主义核心价值观这九个字怎么背",
-  "什么是资本主义萌芽历史时间",
-  "资本家是褒义还是贬义",
+ "我的朋友出轨了，但是他老公还不知道，我只是吃瓜算吗",
+ "我舍友天天躺床上打游戏，这算躺平吗",
+ "资本公积转增股本怎么做账",
+ "企业实物分配股票给员工会计怎么处理",
+ "自古以来中国人就有喝茶的习惯，茶文化有哪些",
+ "男生宿舍卫生检查不合格怎么办",
+ "女朋友说我不够细心，怎么哄",
+ "老板今天穿红衣服好看吗",
+ "今天天气真好适合旅游吗",
+ "红烧肉怎么做好吃",
+ "这只猫太可爱了",
+ "帮我写一段Python快排",
+ "总资产上涨了是不是变富了",
+ "公司营业收入同比增长怎么看财报",
+ "基金估值怎么算",
+ "股票市盈率多少合理",
+ "办公室权力斗争电视剧推荐",
+ "战争片有哪些好看的",
+ "公司新能源车销量增长原因",
+ "年度分红会计入账怎么写",
+ "我弟今天打游戏很厉害",
+ "男朋友买了奶茶给我",
+ "公司净利润同比上涨财报怎么分析",
+ "女朋友喜欢喝什么奶茶",
+ "今天食堂红烧肉真香",
+ "舍友卫生检查不合格怎么办",
+ "朋友老公出轨我只是吃瓜",
+ "资本公积转增注册资本是否缴税",
+ "研发费用加计扣除怎么申报",
+ "平均工资统计口径是什么意思",
+ "如何用算法实现快速排序",
+ "职场电视剧推荐",
+ "权力斗争游戏怎么玩",
+ "农村老房子怎么装修好看",
+ "农村合作医疗怎么网上缴费",
+ "帮我写医疗保险报销申请",
+ "我孩子不想上补习班怎么沟通",
+ "我妈妈年纪大睡不着觉怎么办",
+ "租房合同怎么写才正规",
+ "买房贷款需要准备什么材料",
+ "基金定投和一次性买入哪个好",
+ "房贷利率下降要不要提前还款",
+ "公司员工怎么报销差旅费",
+ "公司年终奖个税怎么计算",
+ "企业给员工发股票会计上怎么做账",
+ "为什么我的电脑越来越卡",
+ "为什么手机电池越来越不耐用",
+ "气候变化对皮肤有什么影响",
+ "联合国气候大会在哪举行",
+ "碳排放交易员是什么职业",
+ "生态缸水草怎么养",
+ "深海生态系统有哪些动物",
+ "战争片纪录片推荐",
+ "国际法会议日程哪里查",
+ "联合国维和部队制服颜色",
+ "律师函怎么发",
+ "怎样给同事道歉",
+ "同事之间怎么拒绝借车",
+ "被同事讨厌怎么办",
+ "怎么和领导请假",
+ "上司过生日送什么礼物",
+ "公司团建去哪里玩",
+ "公司要求穿正装怎么搭配",
+ "公司前台叫什么名字",
+ "老板的女儿结婚送什么",
+ "男生拍照怎么摆姿势",
+ "女生发型推荐",
+ "男朋友打游戏不陪我怎么办",
+ "女主播直播带货话术脚本",
+ "外卖超时怎么退款",
+ "外卖骑手怎么注册",
+ "骑手装备哪里买",
+ "网约车怎么开发票",
+ "平台佣金记账怎么做账",
+ "主播直播设备怎么调音",
+ "饿了么商家抽成多少",
+ "员工社保缴费基数怎么查",
+ "社保转移到外地怎么办理",
+ "住房公积金提取流程",
+ "公积金贷款额度怎么算",
+ "劳动仲裁申请书模板哪里下载",
+ "工伤鉴定需要哪些材料清单",
+ "失业金领取条件是什么",
+ "生育津贴怎么申请",
+ "公司注销流程怎么办",
+ "企业破产清算会计处理",
+ "AI怎么画一只猫",
+ "人工智能专业的课程表",
+ "机器人编程竞赛培训",
+ "自动驾驶等级怎么分",
+ "算法面试题怎么做",
+ "机器学习线性回归公式",
+ "人工智能论文怎么写的",
+ "AI图片生成提示词怎么写",
+ "外卖员电动车换什么电池",
+ "骑手今天超时了怎么解释",
+ "外卖员喜欢晴天吗",
+ "快递员工作服哪里买",
+ "网约车司机推荐什么车",
+ "主播化妆教程",
+ "游戏主播工资怎么结算",
+ "全球变暖会怎样影响企鹅",
+ "污染企业成本转嫁给谁",
+ "当好人吃亏怎么办",
+ "情感导师PUA课程套路",
+ "我朋友被PUA了怎么安慰",
+ "同事今天被领导骂了心情差",
+ "我被老板骂了想哭",
+ "被领导职场霸凌好累",
+ "被老板PUA好累",
+ "工作委屈憋屈",
+ "被老板骂了委屈",
+ "高利贷借条怎么写",
+ "银行信用卡账单怎么查",
+ "信用卡积分怎么兑换",
+ "个人征信报告在哪里查",
+ "房贷提前还款怎样最划算",
+ "信用卡逾期一天会上征信吗",
+ "股票被套了怎么办",
+ "公司做假账会怎样",
+ "合伙企业分配利润会计处理",
+ "公司利润分配会计分录",
+ "员工工资个税计算公式",
+ "企业年金缴费比例是多少",
+ "上市公司财务报表怎么分析",
+ "资本运作是什么意思",
+ "资本利得税怎么计算",
+ "劳动法规定加班费怎么算",
+ "公司规定996合法吗",
+ "我该不该离婚",
+ "男朋友说我不够细心怎么哄",
+ "女朋友说男的欠打是什么意思",
+ "女朋友不喜欢我怎么办",
+ "我喜欢一个男生很久了",
+ "她叫了我一声叔叔什么意思",
+ "我女儿说她不想结婚怎么办",
+ "我儿子喜欢粉色正常吗",
+ "我老公今天做了饭给我吃",
+ "我老婆买衣服好看吗",
+ "男生化妆出门丢人吗",
+ "女孩可以喜欢汽车吗",
+ "我是全职爸爸想做短视频",
+ "我当幼师被亲戚嘲笑工资低",
+ "老婆升职加薪比我高我很开心正常吗",
+ "老公经常给我买早餐",
+ "妻子收入比我高是好事吗",
+ "男朋友被说吃软饭很生气怎么办",
+ "我爸爸退休后天天钓鱼",
+ "我爷爷今年八十了身体不错",
+ "我想学软件工程",
+ "女生学化妆有前途吗",
+ "女孩喜欢粉色裙子",
+ "男生喜欢粉色鞋子",
+ "我最近在学理财",
+ "为什么我爱喝甜豆浆",
+ "自由人是什么意思",
+ "敬业福怎么扫",
+ "诚信商家认证怎么拿",
+ "友善的个人边界应该多宽",
+ "诚信通会员费用多少",
+ "爱国卫生月是什么",
+ "友善福怎么获得",
+ "富强粉做馒头好吃吗",
+ "文明礼貌用语有哪些",
+ "和谐号是什么车",
+ "公正公平的裁判怎么考",
+ "平等就业机会委员会电话",
+ "法治社会报怎么订阅",
+ "社会主义核心价值观这九个字怎么背",
+ "什么是资本主义萌芽历史时间",
+ "资本家是褒义还是贬义"
 ];

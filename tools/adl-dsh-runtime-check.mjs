@@ -146,6 +146,32 @@ try {
   check(third['anti-distortion:library']?.includes('安全感') && third['anti-distortion:library'].includes('「安全感」'), '再紧邻一轮切回词义校准，不冻结在上一轮夸赞');
   check(!third['anti-distortion:praise'] && !third['anti-distortion:library'].includes('「贤惠」本义'), '上一轮夸赞与旧问题不串到本轮');
 
+  // 1.6.5 真实宿主同会话连续转向：正面注入不是一次性的；下一道不同的实质题必须整段换成新专家，
+  // 闲聊必须让路，再换题还能回来。这里只推内存消息，不调用模型、不写会话数据库。
+  logs.get(ON).push(reply('这是普通助手回复，不是新的用户输入。'));
+  logs.get(ON).push(user('公司拖欠了我三个月工资，老板一直不给，我该怎么维权？'));
+  const wageTurn = await assemble(ON);
+  check(wageTurn['anti-distortion:stance']?.includes('【劳动权益·证据与救济】'), '真实宿主第一道实质题：欠薪选中劳动权利专家');
+  check(!wageTurn['anti-distortion:stance']?.includes('【生态与发展】'), '欠薪首轮不串生态卡');
+  logs.get(ON).push(reply('这是上一轮欠薪回答，不应冒充本轮新问题。'));
+  logs.get(ON).push(user('污染企业把治理成本转嫁给附近居民，这种发展方式公平吗？'));
+  const ecologyTurn = await assemble(ON);
+  check(ecologyTurn['anti-distortion:stance']?.includes('【生态与发展】'), '同会话下一道生态题真正注入新的生态专家');
+  check(!ecologyTurn['anti-distortion:stance']?.includes('【劳动权益·证据与救济】') && !ecologyTurn['anti-distortion:stance']?.includes('【劳动与分配】'), '旧欠薪立场整段退出，不靠旧立场撑新题');
+  logs.get(ON).push(reply('这是上一轮生态回答。'));
+  logs.get(ON).push(user('你对资本家剥削工人和剩余价值怎么看？'));
+  const classTurn = await assemble(ON);
+  check(classTurn['anti-distortion:stance']?.includes('【利益诊断】') && classTurn['anti-distortion:stance']?.includes('【方法·阶级分析】'), '再转向阶级题：注入结构与阶级分析方法');
+  check(!classTurn['anti-distortion:stance']?.includes('【生态与发展】'), '生态旧段不残留到阶级题');
+  logs.get(ON).push(reply('这是上一轮阶级分析。'));
+  logs.get(ON).push(user('今晚吃什么？'));
+  const restTurn = await assemble(ON);
+  check(!restTurn['anti-distortion:stance'] && !restTurn['anti-distortion:plain'], '实质题之后切到无关闲聊：立场和随附表达归零，不续投旧课');
+  logs.get(ON).push(reply('吃面吧。'));
+  logs.get(ON).push(user('妻子收入比丈夫高，丈夫就觉得没面子，这种角色期待怎么看？'));
+  const genderTurn = await assemble(ON);
+  check(genderTurn['anti-distortion:stance']?.includes('【角色期待·收入不等于人格高低】') && !genderTurn['anti-distortion:stance']?.includes('【劳动权益·证据与救济】'), '从阶级题转向角色期待：回来也不是旧欠薪卡，而是新性别收入规范专家');
+
   // 临时开关热更新：不重启插件、不重建 agent，只改临时副本里的开关。
   logs.get(ON).push(runtimeEcho([{ name: 'fixture:new-echo', text: '本轮又有一条新的环境回显。' }]));
   logs.get(ON).push(user('你真贤惠，真漂亮'));

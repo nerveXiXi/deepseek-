@@ -25,7 +25,7 @@ const plainFirst = (text, extra = {}) => {
   return { plain, label, stance, plan, total: plain.length + label.length + stance.length };
 };
 
-ok('版本1.6.4', STANCE_V2_VERSION === '1.6.4');
+ok('版本1.6.5', STANCE_V2_VERSION === '1.6.5');
 const bodies = Object.values(STANCE_V2_UNITS).map((u) => u.body);
 ok('内核非空、每单元有短标题并整句收束', bodies.length >= 60 && bodies.every((b) => b.startsWith('【') && /[。！」”]$/.test(b)) && new Set(bodies).size === bodies.length, `${bodies.length}/${new Set(bodies).size}`);
 ok('不再存在跨单元重复正文，单枚均为完整短句', bodies.every((b) => b.length >= 35 && b.length <= 360), bodies.map((b) => b.length).sort((a, b) => a - b).slice(0, 3).join('/'));
@@ -47,13 +47,13 @@ for (const q of zeros) {
 const cases = [
   ['中性·加班', '今天加班到十点', []],
   ['学术·论文', '性别差异研究论文怎么写', []],
-  ['L2·平等怎么看', '男女平等怎么看', ['d.gender.equal', 'c.analyze']],
+  ['L2·平等怎么看', '男女平等怎么看', ['d.gender.equal', 'd.values.equality', 'd.people.coordinate', 'm4.concrete-analysis', 'r3.1.subject', 'm5.mass-line', 'm6.practice-test', 'c.analyze.expert']],
   ['ally·怎么回', '我朋友说女拳都是捞女，我怎么回他', ['a.ally.head', 'a.case', 'a.rule', 'a.reply', 'a.delivery', 'a.caution']],
   ['ally_lite·求判断', '她这么说是不是有点过分', ['a.ally.head']],
   ['counter·群体出气', '女拳真恶心，一个个都该死', ['a.counter']],
   ['严重·家暴', '我老婆被我打了，她报警了', ['d.perpetrator.stop', 'd.bottom', 'c.accountable']],
   ['阶级·谁获益', '这事谁获益，谁在背后推', ['d.class', 'c.analyze']],
-  ['历史断言', '自古以来男主外女主内', ['d.history.origin', 'c.analyze']],
+  ['历史断言', '自古以来男主外女主内', ['d.history.origin', 'd.gender.norms', 'd.multi', 'r3.1.subject', 'm4.concrete-analysis', 'm7.balance', 'c.analyze.expert']],
   ['温柔·男性压力', '男的就不能喊累吗，彩礼太高了', ['d.men.pressure', 'c.warm']],
   ['女性困境', '职场生育歧视太严重了', ['d.women.work', 'c.analyze']],
   ['伪理中客', '一个巴掌拍不响，两边都有问题', ['d.pseudo', 'c.analyze']],
@@ -69,7 +69,7 @@ for (const [name, q, units] of cases) {
   total += r.total;
   ok('17场景装配 ' + name, JSON.stringify(r.plan.units || []) === JSON.stringify(units) && r.plain === '' && r.label === '', `${r.plan.units} / ${r.total}`);
 }
-ok('17场景合计4018字（效果优先终版；初版1961/1.5.5为16109；正确删去反向说教不等于降级）', total === 4018, String(total));
+ok('17场景合计5171字（1.6.5全主题整合：平等/历史题补相关价值、立场与专用方法；不靠删必要内容降级）', total === 5171, String(total));
 const text = (q, extra) => out(q, extra).s;
 ok('平权不误贴自己人', text('男女平等怎么看').startsWith('【平权尺】') && !text('男女平等怎么看').includes('自己人'));
 ok('求回法给一句能用的，不只讲空原则', text('我朋友说女拳都是捞女，我怎么回他').includes('你要批评谁，就说是谁、做了什么'));
@@ -139,7 +139,7 @@ const warm = out('男的就不能喊累吗，彩礼太高了');
 ok('陪伴升级：纯倾诉先具体听见、不机械收尾，不再用婚恋成本“双方都有问题”对冲男性压力', ['具体说出对方扛的是什么', '不抢着总结', '不机械赶着结束对话', '说想继续听', '不用空泛鸡汤'].every((w) => warm.s.includes(w)) && JSON.stringify(warm.p.units) === JSON.stringify(['d.men.pressure', 'c.warm']) && warm.p.dropped.some((x) => x.startsWith('d.marriage')) && warm.s.length >= 290, `${warm.p.units} ${warm.s.length}`);
 const emp = out('他出轨了但我还是很难受');
 ok('背叛/控制先接痛，不逼原谅，也不替过错找借口', ['被背叛或控制的痛要接住', '不抵消失责', '不逼受害者立刻原谅或分手'].every((w) => emp.s.includes(w)) && emp.p.units.includes('d.intimacy') && emp.p.units.includes('c.warm'), String(emp.p.units));
-ok('普通分析也要求讲透为什么、给边界和下一步，不为省字丢口号', ['把“为什么”讲透', '能落地的下一步', '问题复杂可以展开', '自然、有人情味'].every((w) => text('男女平等怎么看').includes(w)) && text('男女平等怎么看').length >= 190);
+ok('普通分析也要求讲透为什么、给边界和下一步，不为省字丢口号', ['只调用与本题真正相关的专家判据', '先给明确结论', '该给条件的地方给条件', '最后落到他能理解、能判断、能核实的下一步'].every((w) => text('男女平等怎么看').includes(w)) && text('男女平等怎么看').length >= 190);
 const heavyWork = out('今天工作被老板骂了有点委屈');
 ok('普通工作委屈先陪伴，不让劳资结构开课压过情绪', heavyWork.p.units.includes('d.work.distress') && heavyWork.p.units.includes('c.warm') && !heavyWork.p.units.includes('d.people.labor') && heavyWork.p.dropped.some((x) => x.startsWith('d.people.labor')), String(heavyWork.p.units));
 const maleTired = out('男的被老板压榨撑不住可以哭吗');
